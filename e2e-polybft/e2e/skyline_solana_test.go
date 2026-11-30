@@ -2278,6 +2278,42 @@ func Test_SkylineSolana_SecurityTesting(t *testing.T) {
 			maxWaitTimeSec/retryIntervalSec, time.Second*retryIntervalSec, tokensInfo.DstTokenName)
 		require.NoError(t, err)
 	})
+
+	t.Run("off-curve solana receiver", func(t *testing.T) {
+		nexusChain := apex.GetChainMust(t, cardanofw.ChainIDNexus).(*cardanofw.TestEVMChain)
+
+		err := nexusChain.FundUsersWithToken(user.GetAddress(cardanofw.ChainIDNexus), cardanofw.DfmToWei(big.NewInt(400_000_000)), cardanofw.NSTokenID)
+		require.NoError(t, err)
+
+		pda, _, err := solana.FindProgramAddress([][]byte{[]byte("off-curve-receiver")}, solana.SystemProgramID)
+		require.NoError(t, err)
+		require.False(t, pda.IsOnCurve())
+
+		tokensInfo, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDNexus, cardanofw.ChainIDSolana, cardanofw.NSTokenID)
+		require.NoError(t, err)
+
+		t.Run("request is refunded", func(t *testing.T) {
+			err := executeInvalidNexusBridgingRequest(t, ctx, apex, user, InvalidNexusBridgingRequest{
+				dstChainID: cardanofw.ChainIDToInt(cardanofw.ChainIDSolana),
+				sender:     user,
+				receivers: map[string]cardanofw.ReceiverAmount{
+					pda.String(): {
+						TokenID: cardanofw.NSTokenID,
+						Amount:  cardanofw.ApexToWei(big.NewInt(1)),
+					},
+				},
+				operationFee: nexusConfig.MinOperationFee,
+				tokenInfo:    tokensInfo,
+			})
+			require.NoError(t, err)
+		})
+
+		t.Run("solana bridging still works", func(t *testing.T) {
+			e2ehelper.ExecuteSingleBridging(
+				t, ctx, apex, user, user, cardanofw.ChainIDNexus, cardanofw.ChainIDSolana, cardanofw.ApexToWei(big.NewInt(1)),
+				cardanofw.NSTokenID, true)
+		})
+	})
 }
 
 func waitForInvalidTestResultSol(
