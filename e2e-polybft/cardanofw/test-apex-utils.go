@@ -54,7 +54,10 @@ const (
 	testnetMagicFlag     = "--testnet-magic"
 	validatorDataDirFlag = "--validator-data-dir"
 	networkIDFlag        = "--network-id"
+	urlFlag              = "--url"
+	dirFlag              = "--dir"
 	genesisCommand       = "genesis"
+	deployEvmCommand     = "deploy-evm"
 )
 
 func ResolveCardanoCliBinary(networkID wallet.CardanoNetworkType) string {
