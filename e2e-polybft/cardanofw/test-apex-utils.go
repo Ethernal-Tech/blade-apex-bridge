@@ -61,6 +61,7 @@ const (
 	outputRelayerFileNameFlag             = "--output-relayer-file-name"
 	dbsPathFlag                           = "--dbs-path"
 	urlFlag                               = "--url"
+	dirFlag                               = "--dir"
 	tokenNameFlag                         = "--token-name"
 	tokenSymbolFlag                       = "--token-symbol"
 	tokenIDFlag                           = "--token-id"

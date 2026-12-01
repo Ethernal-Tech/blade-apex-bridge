@@ -67,9 +67,6 @@ type replaySignedBatch struct {
 	batch     replayBatch
 }
 
-// TestE2E_SkylineBridge_EVMBatchCrossChainReplay is the regression test for audit finding AD-1196 #1
-// (cross-chain replay of a signed EVM batch).
-//
 // The test bridges USDT Vector -> Nexus, takes the (signature, bitmap, data) of the relayer's
 // Gateway.deposit tx on Nexus and:
 //

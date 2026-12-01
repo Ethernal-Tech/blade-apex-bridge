@@ -2850,7 +2850,7 @@ func (a *ApexSystem) UpgradeSmartContract(upgradeParams *UpgradeSCParams) error 
 
 	cmnd := []string{
 		deployEvmCommand, "upgrade",
-		"--dir", upgradeParams.contractsDir,
+		dirFlag, upgradeParams.contractsDir,
 		keyFlag, hex.EncodeToString(pkBytes),
 		urlFlag, a.GetBridgeDefaultJSONRPCAddr(),
 	}

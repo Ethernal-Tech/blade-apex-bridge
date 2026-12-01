@@ -91,6 +91,14 @@ type TestEVMChainConfig struct {
 	ConfigurableTokens map[uint16]string
 }
 
+const (
+	// GatewayBranch is the apex-evm-gateway branch the gateway contracts are deployed from.
+	GatewayBranch = "fix/AD-1196-evm-replay-destination"
+
+	// GatewayRepositoryURL is the apex-evm-gateway repository deploy-evm clones.
+	GatewayRepositoryURL = "https://github.com/Ethernal-Tech/apex-evm-gateway"
+)
+
 func NewNexusChainConfig(isEnabled bool) *TestEVMChainConfig {
 	return &TestEVMChainConfig{
 		ChainID:        ChainIDNexus,
@@ -1021,7 +1029,7 @@ func (ec *TestEVMChain) InitContracts(
 		bridgeURLFlag, bridgeURL,
 		bridgeAddrFlag, contracts.Bridge.String(),
 		"--bridge-key", hex.EncodeToString(bridgeAdminPk),
-		"--dir", workingDirectory,
+		dirFlag, workingDirectory,
 		"--min-fee", ec.config.MinBridgingFee.String(),
 		minBridgingAmountFlag, ec.config.MinBridgingAmount.String(),
 		"--min-token-bridging-amount", ec.config.MinTokenBridgingAmount.String(),
@@ -1029,7 +1037,7 @@ func (ec *TestEVMChain) InitContracts(
 		"--currency-token-id", fmt.Sprint(ec.config.CurrencyID),
 		"--treasury-addr", ec.config.TreasuryAddress,
 		"--clone",
-		"--branch", "fix/AD-1196-evm-replay-destination",
+		"--branch", GatewayBranch,
 	}
 
 	if err := retry(ctx, workingDirectory, func() error {
@@ -1042,6 +1050,33 @@ func (ec *TestEVMChain) InitContracts(
 	}
 
 	return nil
+}
+
+// UpgradeGatewayContracts runs deploy-evm upgrade for the given gateway contracts ("Name:proxyAddress").
+// With clone it first clones and builds GatewayBranch into dir; without it, dir must already hold the
+// built repository.
+func (ec *TestEVMChain) UpgradeGatewayContracts(dir string, clone bool, contracts ...string) error {
+	pk, err := ec.admin.MarshallPrivateKey()
+	if err != nil {
+		return err
+	}
+
+	params := []string{
+		deployEvmCommand, "upgrade",
+		urlFlag, ec.jsonRPCAddr,
+		keyFlag, hex.EncodeToString(pk),
+		dirFlag, dir,
+	}
+
+	if clone {
+		params = append(params, "--clone", "--branch", GatewayBranch, "--repo", GatewayRepositoryURL)
+	}
+
+	for _, contract := range contracts {
+		params = append(params, "--contract", contract)
+	}
+
+	return RunCommand(ResolveApexBridgeBinary(), params, os.Stdout)
 }
 
 func retry(ctx context.Context, workingDirectory string, action func() error) error {
