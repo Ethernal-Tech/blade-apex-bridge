@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"math/rand"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -380,13 +381,11 @@ func TestE2E_SkylineBridge_EVMGatewayUpgrade(t *testing.T) {
 		require.NoError(t, os.WriteFile(solFilePath, newContent, 0660))
 	}
 
-	// must compile hardhat script(s) again
-	currentWorkingDir, err := os.Getwd()
-	require.NoError(t, err)
+	compileCmd := exec.Command("npx", "hardhat", "compile")
+	compileCmd.Dir = baseRepoFilePath
 
-	require.NoError(t, os.Chdir(baseRepoFilePath))
-	require.NoError(t, cardanofw.RunCommand("npx", []string{"hardhat", "compile"}, os.Stdout))
-	require.NoError(t, os.Chdir(currentWorkingDir))
+	compileOutput, err := compileCmd.CombinedOutput()
+	require.NoError(t, err, "hardhat compile failed: %s", compileOutput)
 
 	// second upgrade upgrades changed contracts
 	require.NoError(t, nexusChain.UpgradeGatewayContracts(
