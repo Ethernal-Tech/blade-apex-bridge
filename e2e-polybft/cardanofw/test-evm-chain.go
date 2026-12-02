@@ -93,7 +93,7 @@ type TestEVMChainConfig struct {
 
 const (
 	// GatewayBranch is the apex-evm-gateway branch the gateway contracts are deployed from.
-	GatewayBranch = "fix/AD-1196-evm-replay-destination"
+	GatewayBranch = "feat/skyline"
 
 	// GatewayRepositoryURL is the apex-evm-gateway repository deploy-evm clones.
 	GatewayRepositoryURL = "https://github.com/Ethernal-Tech/apex-evm-gateway"

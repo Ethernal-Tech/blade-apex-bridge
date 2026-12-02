@@ -277,6 +277,10 @@ var (
 // cd e2e-polybft/e2e
 // go test -v -timeout 0 -run ^TestE2E_SkylineBridge_EVMGatewayUpgrade$ github.com/0xPolygon/polygon-edge/e2e-polybft/e2e
 func TestE2E_SkylineBridge_EVMGatewayUpgrade(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
 	const apiKey = "test_api_key"
 
 	ctx, cncl := context.WithCancel(context.Background())
