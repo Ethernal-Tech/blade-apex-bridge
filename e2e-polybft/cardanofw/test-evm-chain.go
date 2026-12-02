@@ -57,6 +57,18 @@ type TestEVMChainConfig struct {
 	MinBridgingFee         uint64
 }
 
+const (
+	// GatewayBranch is the apex-evm-gateway branch the gateway contracts are deployed from.
+	GatewayBranch = "main"
+
+	// GatewayRepositoryURL is the apex-evm-gateway repository deploy-evm clones.
+	GatewayRepositoryURL = "https://github.com/Ethernal-Tech/apex-evm-gateway"
+
+	// deploy-evm --clone clones into <dir>/apex-evm-gateway and builds into its artifacts directory
+	gatewayRepositoryName   = "apex-evm-gateway"
+	gatewayArtifactsDirName = "artifacts"
+)
+
 func NewNexusChainConfig(isEnabled bool) *TestEVMChainConfig {
 	return &TestEVMChainConfig{
 		ChainID:        ChainIDNexus,
@@ -92,6 +104,8 @@ type TestEVMChain struct {
 	relayerWallet *crypto.ECDSAKey
 	fundBlockNum  uint64
 	indexer       e2eindexer.TxsExecutedComponent
+	// gatewayArtifactsDir holds the gateway contracts InitContracts built, reused by DeployGatewayContracts
+	gatewayArtifactsDir string
 }
 
 var _ ITestApexChain = (*TestEVMChain)(nil)
@@ -230,14 +244,15 @@ func (ec *TestEVMChain) InitContracts(
 
 	workingDirectory := filepath.Join(os.TempDir(), "deploy-apex-bridge-evm-gateway")
 	params := []string{
-		"deploy-evm",
-		"--url", ec.jsonRPCAddr,
+		deployEvmCommand,
+		urlFlag, ec.jsonRPCAddr,
 		keyFlag, hex.EncodeToString(pk),
 		bridgeURLFlag, bridgeURL,
 		bridgeAddrFlag, contracts.Bridge.String(),
 		"--bridge-key", hex.EncodeToString(bridgeAdminPk),
-		"--dir", workingDirectory,
+		dirFlag, workingDirectory,
 		"--clone",
+		"--branch", GatewayBranch,
 	}
 
 	execute := func() (types.Address, error) {
@@ -246,21 +261,7 @@ func (ec *TestEVMChain) InitContracts(
 			return types.Address{}, err
 		}
 
-		var b bytes.Buffer
-
-		err = RunCommand(ResolveApexBridgeBinary(), params, io.MultiWriter(os.Stdout, &b))
-		if err != nil {
-			return types.Address{}, err
-		}
-
-		output := b.String()
-		reGateway := regexp.MustCompile(`Gateway Proxy Address\s*=\s*0x([a-fA-F0-9]+)`)
-
-		if match := reGateway.FindStringSubmatch(output); len(match) > 0 {
-			return types.StringToAddress(match[1]), nil
-		}
-
-		return types.Address{}, errors.New("cannot find gateway address")
+		return runDeployEVM(params)
 	}
 
 	tryCounter := 0
@@ -269,6 +270,7 @@ func (ec *TestEVMChain) InitContracts(
 		gatewayAddr, err := execute()
 		if err == nil {
 			ec.gatewayAddr = gatewayAddr
+			ec.gatewayArtifactsDir = filepath.Join(workingDirectory, gatewayRepositoryName, gatewayArtifactsDirName)
 
 			return nil
 		}
@@ -291,6 +293,90 @@ func (ec *TestEVMChain) InitContracts(
 	}
 }
 
+// DeployGatewayContracts deploys one more, independent set of gateway contracts (proxies included) on the
+// chain, from the contracts InitContracts built. The validator set is read from the Blade bridge, so the
+// new Gateway accepts the same BLS signatures as the one the bridge uses. No bridge key is passed, so the
+// Blade bridge is left pointing to the original Gateway. The new Gateway is funded with fundAmount wei.
+func (ec *TestEVMChain) DeployGatewayContracts(bridgeURL string, fundAmount *big.Int) (types.Address, error) {
+	if ec.gatewayArtifactsDir == "" {
+		return types.Address{}, errors.New("gateway contracts are not built: InitContracts must run first")
+	}
+
+	pk, err := ec.admin.MarshallPrivateKey()
+	if err != nil {
+		return types.Address{}, err
+	}
+
+	gatewayAddr, err := runDeployEVM([]string{
+		deployEvmCommand,
+		urlFlag, ec.jsonRPCAddr,
+		keyFlag, hex.EncodeToString(pk),
+		bridgeURLFlag, bridgeURL,
+		bridgeAddrFlag, contracts.Bridge.String(),
+		dirFlag, ec.gatewayArtifactsDir,
+	})
+	if err != nil {
+		return types.Address{}, err
+	}
+
+	if fundAmount != nil && fundAmount.Sign() > 0 {
+		privateKey, err := ec.GetAdminPrivateKey()
+		if err != nil {
+			return types.Address{}, err
+		}
+
+		if _, err := ec.sendTx(privateKey, gatewayAddr.String(), fundAmount, nil); err != nil {
+			return types.Address{}, fmt.Errorf("failed to fund gateway %s: %w", gatewayAddr, err)
+		}
+	}
+
+	return gatewayAddr, nil
+}
+
+// runDeployEVM runs deploy-evm and returns the Gateway proxy address from its output.
+func runDeployEVM(params []string) (types.Address, error) {
+	var b bytes.Buffer
+
+	if err := RunCommand(ResolveApexBridgeBinary(), params, io.MultiWriter(os.Stdout, &b)); err != nil {
+		return types.Address{}, err
+	}
+
+	reGateway := regexp.MustCompile(`Gateway Proxy Address\s*=\s*0x([a-fA-F0-9]+)`)
+
+	if match := reGateway.FindStringSubmatch(b.String()); len(match) > 0 {
+		return types.StringToAddress(match[1]), nil
+	}
+
+	return types.Address{}, errors.New("cannot find gateway address")
+}
+
+// UpgradeGatewayContracts runs deploy-evm upgrade for the given gateway contracts ("Name:proxyAddress").
+// With clone it first clones and builds GatewayBranch into dir; without it, dir must already hold the
+// built repository.
+func (ec *TestEVMChain) UpgradeGatewayContracts(dir string, clone bool, contracts ...string) error {
+	pk, err := ec.admin.MarshallPrivateKey()
+	if err != nil {
+		return err
+	}
+
+	params := []string{
+		deployEvmCommand, "upgrade",
+		urlFlag, ec.jsonRPCAddr,
+		keyFlag, hex.EncodeToString(pk),
+		dirFlag, dir,
+	}
+
+	if clone {
+		params = append(params, "--clone", "--branch", GatewayBranch, "--repo", GatewayRepositoryURL)
+	}
+
+	for _, contract := range contracts {
+		params = append(params, "--contract", contract)
+	}
+
+	return RunCommand(ResolveApexBridgeBinary(), params, os.Stdout)
+}
+
 func (ec *TestEVMChain) RegisterChain(validator *TestApexValidator) error {
 	return validator.RegisterChain(
 		ec.config.ChainID, WeiToDfm(ec.config.InitialHotWalletAmount), ChainTypeEVM)
@@ -303,11 +389,23 @@ func (ec *TestEVMChain) GenerateChainConfigs(
 	server := ec.cluster.Servers[indx%len(ec.cluster.Servers)]
 	dbsPath := filepath.Join(validator.dataDirPath, BridgingDBsDir)
 
-	args := make([]string, 0, 16+2*len(ec.config.AllowedDirections))
+	// the batcher binds every batch to the numeric EVM chain id, read here from the running chain
+	rpc, err := JSONRPCClient(server.JSONRPCAddr())
+	if err != nil {
+		return err
+	}
+
+	evmChainID, err := rpc.ChainID()
+	if err != nil {
+		return fmt.Errorf("failed to get evm chain id for %s: %w", ec.ChainID(), err)
+	}
+
+	args := make([]string, 0, 18+2*len(ec.config.AllowedDirections))
 	args = append(args,
 		"generate-configs", "evm-chain",
 		"--chain-id", ec.ChainID(),
 		"--evm-node-url", server.JSONRPCAddr(),
+		"--evm-chain-id", evmChainID.String(),
 		"--output-dir", validator.GetBridgingConfigsDir(),
 		"--output-validator-components-file-name", ValidatorComponentsConfigFileName,
 		"--output-relayer-file-name", RelayerConfigFileName,
