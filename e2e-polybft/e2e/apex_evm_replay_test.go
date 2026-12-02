@@ -86,6 +86,10 @@ type replaySignedBatch struct {
 // cd e2e-polybft/e2e
 // go test -v -timeout 0 -run ^TestE2E_ApexBridge_EVMBatchCrossChainReplay$ github.com/0xPolygon/polygon-edge/e2e-polybft/e2e
 func TestE2E_ApexBridge_EVMBatchCrossChainReplay(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
