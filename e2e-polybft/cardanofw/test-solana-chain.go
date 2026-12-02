@@ -1284,7 +1284,7 @@ func (sc *TestSolanaChain) GenerateChainConfigs(indx int, validator *TestApexVal
 		dbsPathFlag, dbsPath,
 		treasuryAddressFlag, sc.config.TreasuryAddress.String(),
 		// "--sol-tracker-start-block", fmt.Sprintf("%d:%d", 300, 300), // slot:blockNum
-		"--sol-confirmation-timeout", "60000000000",
+		"--sol-confirmation-timeout", "60000", // milliseconds
 		"--slot-rounding-threshold", "25",
 	}
 
