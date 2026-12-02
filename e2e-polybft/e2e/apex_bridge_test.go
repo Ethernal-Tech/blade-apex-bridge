@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"math/rand"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,8 @@ import (
 	infracommon "github.com/Ethernal-Tech/cardano-infrastructure/common"
 	"github.com/Ethernal-Tech/cardano-infrastructure/sendtx"
 	infrawallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
+	"github.com/Ethernal-Tech/ethgo"
+	"github.com/Ethernal-Tech/ethgo/abi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -258,6 +261,159 @@ func TestE2E_ApexBridge_UpdateApexBridgeSmartContract(t *testing.T) {
 	e2ehelper.ExecuteSingleBridging(
 		t, ctx, apex, apex.Users[0], apex.Users[0], cardanofw.ChainIDPrime, cardanofw.ChainIDVector,
 		cardanofw.ApexToWei(big.NewInt(1)), cardanofw.AP3XTokenID, false)
+}
+
+// view functions of the apex-evm-gateway contracts read by TestE2E_SkylineBridge_EVMGatewayUpgrade
+var (
+	gatewayVersionMethod              = abi.MustNewMethod("function version() view returns (string)")
+	gatewayNativeTokenPredicateMethod = abi.MustNewMethod("function nativeTokenPredicate() view returns (address)")
+	gatewayValidatorsMethod           = abi.MustNewMethod("function validators() view returns (address)")
+)
+
+// TestE2E_SkylineBridge_EVMGatewayUpgrade upgrades the Nexus gateway contracts of a running bridge
+// with deploy-evm upgrade on the existing proxies, the same way as
+// TestE2E_ApexBridge_UpdateApexBridgeSmartContract does it for the Bridge contract.
+//
+// cd e2e-polybft/e2e
+// go test -v -timeout 0 -run ^TestE2E_SkylineBridge_EVMGatewayUpgrade$ github.com/0xPolygon/polygon-edge/e2e-polybft/e2e
+func TestE2E_SkylineBridge_EVMGatewayUpgrade(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	const apiKey = "test_api_key"
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey(apiKey),
+		cardanofw.WithVectorConfig(
+			cardanofw.NewVectorChainConfig(map[uint16]string{cardanofw.USDTTokenID: cardanofw.USDTTokenName})),
+		cardanofw.WithNexusConfig(cardanofw.NewNexusChainConfig(true)),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	user := apex.Users[0]
+	nexusChain := apex.GetChainMust(t, cardanofw.ChainIDNexus).(*cardanofw.TestEVMChain)
+
+	nexusRPC, err := nexusChain.JSONRPC()
+	require.NoError(t, err)
+
+	txRelayer, err := txrelayer.NewTxRelayer(txrelayer.WithClient(nexusRPC))
+	require.NoError(t, err)
+
+	call := func(t *testing.T, contract types.Address, fn *abi.Method) any {
+		t.Helper()
+
+		fncall, err := fn.Encode([]any{})
+		require.NoError(t, err)
+
+		response, err := txRelayer.Call(types.ZeroAddress, contract, fncall)
+		require.NoError(t, err)
+
+		byteResponse, err := hex.DecodeString(strings.TrimPrefix(response, "0x"))
+		require.NoError(t, err)
+
+		decoded, err := fn.Outputs.Decode(byteResponse)
+		require.NoError(t, err)
+
+		mp, _ := decoded.(map[string]any)
+
+		return mp["0"]
+	}
+
+	getAddress := func(t *testing.T, contract types.Address, fn *abi.Method) types.Address {
+		t.Helper()
+
+		addr, ok := call(t, contract, fn).(ethgo.Address)
+		require.True(t, ok)
+
+		return types.Address(addr)
+	}
+
+	getVersion := func(t *testing.T, contract types.Address) string {
+		t.Helper()
+
+		version, ok := call(t, contract, gatewayVersionMethod).(string)
+		require.True(t, ok)
+
+		return version
+	}
+
+	gateway := apex.NexusInfo.GatewayAddress
+	proxies := map[string]types.Address{
+		"Gateway":              gateway,
+		"NativeTokenPredicate": getAddress(t, gateway, gatewayNativeTokenPredicateMethod),
+		"Validators":           getAddress(t, gateway, gatewayValidatorsMethod),
+	}
+
+	const desiredVersion = "190843934374.0323.2371283182"
+
+	contracts := make([]string, 0, len(proxies))
+	oldVersions := make(map[string]string, len(proxies))
+
+	for name, proxy := range proxies {
+		contracts = append(contracts, name+":"+proxy.String())
+		oldVersions[name] = getVersion(t, proxy)
+	}
+
+	tmpPath, err := os.MkdirTemp("", "TestE2E_SkylineBridge_EVMGatewayUpgrade")
+	require.NoError(t, err)
+
+	defer os.RemoveAll(tmpPath)
+
+	baseRepoFilePath := filepath.Join(tmpPath, "apex-evm-gateway")
+
+	// first upgrade just to clone repository
+	require.NoError(t, nexusChain.UpgradeGatewayContracts(tmpPath, true, contracts...))
+
+	// Regular expression to match the version function and its return string
+	re := regexp.MustCompile(`(function version\(\) public pure returns \(string memory\)\s*\{\s*return ")([^"]+)(";)`)
+
+	for name := range proxies {
+		solFilePath := filepath.Join(baseRepoFilePath, "contracts", name+".sol")
+
+		content, err := os.ReadFile(solFilePath)
+		require.NoError(t, err)
+
+		newContent := re.ReplaceAll(content, []byte(fmt.Sprintf("${1}%s${3}", desiredVersion)))
+		require.NotEqual(t, content, newContent, "version() not found in %s", solFilePath)
+
+		require.NoError(t, os.WriteFile(solFilePath, newContent, 0660))
+	}
+
+	compileCmd := exec.Command("npx", "hardhat", "compile")
+	compileCmd.Dir = baseRepoFilePath
+
+	compileOutput, err := compileCmd.CombinedOutput()
+	require.NoError(t, err, "hardhat compile failed: %s", compileOutput)
+
+	// second upgrade upgrades changed contracts
+	require.NoError(t, nexusChain.UpgradeGatewayContracts(
+		filepath.Join(baseRepoFilePath, "artifacts"), false, contracts...))
+
+	for name, proxy := range proxies {
+		newVersion := getVersion(t, proxy)
+
+		require.NotEqual(t, oldVersions[name], newVersion, name)
+		require.Equal(t, desiredVersion, newVersion, name)
+	}
+
+	// bridging should work after upgrading: Nexus -> Vector goes through Gateway.withdraw,
+	// Vector -> Nexus through a signed batch (Gateway.deposit, NativeTokenPredicate.deposit)
+	require.NoError(t, nexusChain.FundUsersWithToken(
+		user.GetAddress(cardanofw.ChainIDNexus), cardanofw.DfmToWei(big.NewInt(100)), cardanofw.USDTTokenID))
+
+	e2ehelper.ExecuteSingleBridging(
+		t, ctx, apex, user, user, cardanofw.ChainIDNexus, cardanofw.ChainIDVector,
+		cardanofw.DfmToWei(big.NewInt(5)), cardanofw.USDTTokenID, false)
+
+	e2ehelper.ExecuteSingleBridging(
+		t, ctx, apex, user, user, cardanofw.ChainIDVector, cardanofw.ChainIDNexus,
+		cardanofw.DfmToWei(big.NewInt(5)), cardanofw.USDTTokenID, false)
 }
 
 func TestE2E_ApexBridge_CardanoOracleState(t *testing.T) {
