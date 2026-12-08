@@ -2337,6 +2337,9 @@ type SubmitBridgingRequestData struct {
 	SrcTokenID       uint16
 	Receivers        []*TestApexUser
 	TokensInfo       *BridgingTokensInfo
+	// SkipDestinationWait returns once the source transaction is submitted, without waiting for the
+	// receivers to be paid on the destination chain (e.g. while the relayer is stopped).
+	SkipDestinationWait bool
 }
 
 func (a *ApexSystem) SubmitBridgingRequest(
@@ -2508,8 +2511,11 @@ func (a *ApexSystem) SubmitBridgingRequest(
 
 	feeAmount := a.GetMinBridgingFee(data.SourceChain, !isCurrencySrc)
 
-	dstTokenName, dstOgmiosURL, dstSolanaURL, dstRPCURL, dstTokenContractAddr :=
-		a.destinationSendtxWaitParams(data.DestinationChain, data.TokensInfo)
+	var dstTokenName, dstOgmiosURL, dstSolanaURL, dstRPCURL, dstTokenContractAddr string
+	if !data.SkipDestinationWait {
+		dstTokenName, dstOgmiosURL, dstSolanaURL, dstRPCURL, dstTokenContractAddr =
+			a.destinationSendtxWaitParams(data.DestinationChain, data.TokensInfo)
+	}
 
 	txHash, err := infracommon.ExecuteWithRetry(data.Context, func(ctx context.Context) (string, error) {
 		txHash, err := srcChain.BridgingRequest(BridgingRequestParams{
