@@ -731,7 +731,7 @@ func (ec *TestCardanoChain) GenerateChainConfigs(
 	relayerAddr := ec.GetRelayerAddress()
 	if relayerAddr != "" {
 		args = append(args, "--relayer-address", relayerAddr)
-		args = append(args, "--relayer-data-dir", validator.GetRelayerDataDir())
+		args = append(args, relayerDataDirFlag, validator.GetRelayerDataDir())
 	}
 
 	if ec.config.TTLInc > 0 {

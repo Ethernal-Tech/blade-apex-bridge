@@ -81,6 +81,7 @@ const (
 	confirmationTimeoutSecondsFlag        = "--confirmation-timeout-seconds"
 	commitmentFlag                        = "--commitment"
 	upgradeAuthorityKeyFlag               = "--upgrade-authority-key"
+	relayerDataDirFlag                    = "--relayer-data-dir"
 
 	genesisCommand         = "genesis"
 	generateConfigsCommand = "generate-configs"
@@ -696,6 +697,8 @@ func ChainIDToInt(chainID string) uint8 {
 		return 11
 	case ChainIDSolana:
 		return 12
+	case ChainIDTempo:
+		return 13
 	default:
 		return 0
 	}
@@ -966,7 +969,7 @@ func FundAddressesWithToken(
 func IsEVMChain(chain ChainID) bool {
 	return chain == ChainIDNexus || chain == ChainIDPolygon || chain == ChainIDEthereum ||
 		chain == ChainIDKatana || chain == ChainIDSei || chain == ChainIDArbitrum ||
-		chain == ChainIDScroll || chain == ChainIDUnichain
+		chain == ChainIDScroll || chain == ChainIDUnichain || chain == ChainIDTempo
 }
 
 func IsCardanoChain(chain ChainID) bool {

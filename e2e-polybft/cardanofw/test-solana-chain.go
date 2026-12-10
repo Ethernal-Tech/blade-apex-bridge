@@ -1280,7 +1280,7 @@ func (sc *TestSolanaChain) GenerateChainConfigs(indx int, validator *TestApexVal
 		outputDirFlag, validator.GetBridgingConfigsDir(),
 		outputValidatorComponentsFileNameFlag, ValidatorComponentsConfigFileName,
 		outputRelayerFileNameFlag, RelayerConfigFileName,
-		"--relayer-data-dir", validator.GetRelayerDataDir(),
+		relayerDataDirFlag, validator.GetRelayerDataDir(),
 		dbsPathFlag, dbsPath,
 		treasuryAddressFlag, sc.config.TreasuryAddress.String(),
 		// "--sol-tracker-start-block", fmt.Sprintf("%d:%d", 300, 300), // slot:blockNum
