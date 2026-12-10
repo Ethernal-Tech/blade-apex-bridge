@@ -325,3 +325,60 @@ func Test_SkylineSolana_OneProgramInstructionPerTx(t *testing.T) {
 			requestAmount, cardanofw.WSOLTokenID, true)
 	})
 }
+
+// Test_SkylineSolana_ExpiredBatch checks that a signed batch the oracles declared failed can no longer be
+// executed. The signatures cover the payload, not the transaction, so anyone can submit a batch with a fresh
+// blockhash. Without the signed expiry slot the attacker could execute the failed batch next to the batch
+// that replaces it, and the victim would be paid twice.
+func Test_SkylineSolana_ExpiredBatch(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	env := setupProgramGuardsEnv(t, ctx)
+	defer require.True(t, env.apex.ApexBridgeProcessesRunning())
+
+	signed, restartRelayer := env.createSignedBatchWithRelayerStopped(t)
+
+	defer func() { require.NoError(t, restartRelayer()) }()
+
+	// with the relayer stopped nobody executes the batch, so the oracles declare it failed once its TTL
+	// passes and put the transfer into a new batch
+	rebatch, _, err := env.apex.WaitForConfirmedBatch(ctx, cardanofw.ChainIDSolana, signed.batch.ID,
+		env.victim.SolanaWallet.PublicKey, programGuardsMaxWaitTimeSec*time.Second)
+	require.NoError(t, err)
+
+	status, err := env.apex.GetBatchStatus(cardanofw.ChainIDSolana, signed.batch.ID)
+	require.NoError(t, err)
+	require.Equal(t, cardanofw.BatchStatusFailed, status)
+
+	fmt.Printf("batch %d failed, the transfer is in batch %d\n", signed.batch.ID, rebatch.ID)
+
+	// the attacker executes the failed batch with a fresh blockhash
+	ed25519Ix, bridgeTxIx, err := env.solanaChain.BatchInstructions(
+		ctx, env.attacker.SolanaWallet.PublicKey, signed.batch, signed.payload, signed.signaturePairs)
+	require.NoError(t, err)
+
+	sig, err := env.solanaChain.SendTopLevelInstructions(ctx, env.attacker.SolanaWallet.PrivateKey.String(),
+		solana.Hash{}, ed25519Ix, bridgeTxIx)
+	require.True(t, cardanofw.RejectedByBatchExpired(err), "tx %s: %v", sig, err)
+
+	require.Equal(t, signed.victimPrev, env.balanceOf(t, env.victim, cardanofw.ChainIDSolana, env.batchTokens.DstTokenName))
+
+	// the relayer executes the new batch: the victim is paid exactly once
+	require.NoError(t, restartRelayer())
+
+	victimWant := new(big.Int).Add(signed.victimPrev, signed.amount)
+
+	err = env.apex.WaitForExactAmount(ctx, env.victim, cardanofw.ChainIDSolana, victimWant,
+		programGuardsMaxWaitTimeSec/programGuardsRetryIntervalSec, time.Second*programGuardsRetryIntervalSec,
+		env.batchTokens.DstTokenName)
+	require.NoError(t, err)
+
+	time.Sleep(programGuardsObserveWindow)
+
+	require.Equal(t, victimWant, env.balanceOf(t, env.victim, cardanofw.ChainIDSolana, env.batchTokens.DstTokenName))
+}

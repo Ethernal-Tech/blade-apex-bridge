@@ -23,6 +23,8 @@ import (
 const (
 	// Bridge contract batch status of a signed batch not yet executed or failed (ConstantsLib).
 	BatchStatusInProgress uint8 = 1
+	// Bridge contract batch status of a batch the oracles declared failed (ConstantsLib).
+	BatchStatusFailed uint8 = 3
 
 	securityTestComputeUnitLimit uint32 = 1_400_000
 )
@@ -501,6 +503,10 @@ func findInstruction(instructions []solana.Instruction, programID solana.PublicK
 // than one top-level skyline instruction. Only one skyline event may share a transaction signature.
 const SkylineMultipleProgramInstructionsError = "MultipleProgramInstructions"
 
+// SkylineBatchExpiredError is the skyline program error raised when a batch runs after its signed expiry
+// slot.
+const SkylineBatchExpiredError = "BatchExpired"
+
 // SendTopLevelInstructions sends the instructions as one v1 transaction signed and paid by the wallet, with
 // preflight skipped so a failing transaction still lands on chain. A zero blockhash means the latest one.
 // It returns the signature and the result of WaitForFinalized: nil if the transaction succeeded, a
@@ -576,6 +582,14 @@ func (a *ApexSystem) WaitForExecutableBatch(
 
 		afterID = batch.ID
 	}
+}
+
+// RejectedByBatchExpired reports whether err is a transaction that failed on chain with the skyline
+// BatchExpired error.
+func RejectedByBatchExpired(err error) bool {
+	var failed *TransactionFailedError
+
+	return errors.As(err, &failed) && failed.HasLog(SkylineBatchExpiredError)
 }
 
 // RejectedByMultipleProgramInstructions reports whether err is a transaction that failed on chain with the
