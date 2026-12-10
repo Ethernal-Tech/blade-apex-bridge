@@ -128,3 +128,13 @@ func TestParams_CalculateBurnContract(t *testing.T) {
 		})
 	}
 }
+
+// AD-1267: String lists every fork, each separated by ", ", the Bitcoin precompile fork included.
+func TestForksInTime_String(t *testing.T) {
+	t.Parallel()
+
+	s := AllForksEnabled.At(0).String()
+
+	require.Contains(t, s, "London: true, Governance: true")
+	require.Contains(t, s, "BitcoinPrecompile: true")
+}

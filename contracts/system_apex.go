@@ -39,6 +39,8 @@ var (
 	ApexBLSSignaturesVerificationPrecompile = types.StringToAddress("0x2060")
 	// SolanaVerifySignaturePrecompile is an address of precompile that allows verifying Solana signatures
 	SolanaVerifySignaturePrecompile = types.StringToAddress("0x2070")
+	// BitcoinVerifySignaturePrecompile is an address of precompile that allows verifying Bitcoin (BIP340) signatures
+	BitcoinVerifySignaturePrecompile = types.StringToAddress("0x2080")
 )
 
 func GetApexProxyImplementationMapping() map[types.Address]types.Address {
