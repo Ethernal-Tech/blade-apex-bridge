@@ -54,6 +54,8 @@ func gasOfCallTo(t *testing.T, forks chain.ForksInTime, target types.Address) ui
 	return res.GasUsed
 }
 
+// AD-1267: before its fork the Bitcoin precompile address must behave exactly as on a binary
+// without the precompile (not callable, not warm), or the chain splits during an upgrade.
 func Test_BitcoinPrecompileFork(t *testing.T) {
 	post := chain.AllForksEnabled.At(0)
 	require.True(t, post.BitcoinPrecompile, "the fork is active in AllForksEnabled from block 0")

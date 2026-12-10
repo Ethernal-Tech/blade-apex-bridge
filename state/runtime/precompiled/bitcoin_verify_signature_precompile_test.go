@@ -89,6 +89,7 @@ func Test_bitcoinVerifySignaturePrecompile_PoP(t *testing.T) {
 		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, msg, sig, key.PublicKey(), false)))
 	})
 
+	// AD-1267: a proof of possession is 30,000 gas, so its size is fixed before any hashing
 	t.Run("message that is not 32 bytes is false even with a valid signature over it", func(t *testing.T) {
 		for _, size := range []int{0, 1, 31, 33, 64, 1 << 20} {
 			m := make([]byte, size)
@@ -406,7 +407,7 @@ func Test_bitcoinVerifySignaturePrecompile_InvalidInput(t *testing.T) {
 		"huge sig length":   withWord(valid, 6, ^uint64(0)>>1),
 		"offset overflow":   withWord(valid, 0, ^uint64(0)),
 		"high bytes in len": withHighByte(valid, 4),
-		// abi.encode pads with zeros; a non-zero padding byte is not its encoding
+		// AD-1267: abi.encode pads with zeros; a non-zero padding byte is not its encoding
 		"data padding":      withByte(valid, 160+4, 1),
 		"data padding last": withByte(valid, 160+31, 0x80),
 		"signature padding": withByte(validPadded, 224+33, 1),
@@ -701,7 +702,7 @@ func bytes32(s string) []byte {
 	return h[:]
 }
 
-// A malformed witness is rejected before the record is decoded: decoding a 20 kB record allocates
+// AD-1267: a malformed witness is rejected before the record is decoded: decoding a 20 kB record allocates
 // hundreds of objects (see decodeAllocs), rejecting the witness a few.
 func Test_bitcoinVerifySignaturePrecompile_WitnessIsCheckedBeforeRecord(t *testing.T) {
 	f := bitcointest.NewMaxRecord(t, 4, true)
