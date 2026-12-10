@@ -87,6 +87,9 @@ func (p *Precompiled) setupContracts() {
 	// SolanaVerifySignature precompile
 	p.register(contracts.SolanaVerifySignaturePrecompile.String(), &solanaVerifySignaturePrecompile{})
 
+	// BitcoinVerifySignature precompile
+	p.register(contracts.BitcoinVerifySignaturePrecompile.String(), &bitcoinVerifySignaturePrecompile{})
+
 	// APEX BLS signatures verification precompile
 	p.register(contracts.ApexBLSSignaturesVerificationPrecompile.String(), &apexBLSSignatureVerification{
 		domain: signer.DomainApexBridgeEVM,
