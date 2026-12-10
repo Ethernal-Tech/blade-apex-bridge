@@ -170,12 +170,16 @@ jobs:
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               if [[ "${{ github.base_ref }}" == "feat/skyline" ]]; then
                 echo "apex_bridge_ref=feat/skyline" >> $GITHUB_OUTPUT
+              elif [[ "${{ github.base_ref }}" == "feat/btc-integration" ]]; then
+                echo "apex_bridge_ref=feat/btc-integration" >> $GITHUB_OUTPUT
               else
                 echo "apex_bridge_ref=main" >> $GITHUB_OUTPUT
               fi
             else
               if [[ "${{ github.ref }}" == "refs/heads/feat/skyline" ]]; then
                 echo "apex_bridge_ref=feat/skyline" >> $GITHUB_OUTPUT
+              elif [[ "${{ github.ref }}" == "refs/heads/feat/btc-integration" ]]; then
+                echo "apex_bridge_ref=feat/btc-integration" >> $GITHUB_OUTPUT
               else
                 echo "apex_bridge_ref=main" >> $GITHUB_OUTPUT
               fi
