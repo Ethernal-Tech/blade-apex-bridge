@@ -1,6 +1,7 @@
 package precompiled_test
 
 import (
+	"crypto/sha256"
 	"math/big"
 	"os"
 	"strings"
@@ -109,7 +110,7 @@ func newValidatorsContract(t *testing.T, f *bitcointest.Fixture) *validatorsCont
 	// the real precompile has to exist at the address the contract calls
 	require.Equal(t, "0x0000000000000000000000000000000000002080", contracts.BitcoinVerifySignaturePrecompile.String())
 
-	_, _, err = v.call(caller, methodInitialize, contractOwner, contractAdmin, addressesToAny(validatorAddrs[:len(f.Wallets)]))
+	_, _, err = v.call(caller, methodInitialize, contractOwner, contractAdmin, validatorAddrs[:len(f.Wallets)])
 	require.NoError(t, err)
 
 	_, _, err = v.call(contractAdmin, methodSetAdd, registration)
@@ -136,7 +137,15 @@ func newValidatorsContract(t *testing.T, f *bitcointest.Fixture) *validatorsCont
 	return v
 }
 
-func addressesToAny(addrs []types.Address) []types.Address { return addrs }
+// requireGasUsed checks the exact gas a Validators call used: the gas the contract hands to the
+// precompile, which the precompile charges in full, plus the contract's own work (ABI decoding,
+// calldata, the call itself), which is deterministic for the pinned bytecode and given inputs.
+// Any change of the precompile's gas formula, in either direction, changes the total.
+func requireGasUsed(t *testing.T, used, precompileGas, contractOverhead uint64) {
+	t.Helper()
+
+	require.Equal(t, precompileGas+contractOverhead, used, "precompile %d, contract overhead %d", precompileGas, used-precompileGas)
+}
 
 func Test_BitcoinPrecompile_ValidatorsContract(t *testing.T) {
 	f := bitcointest.New(t, 4, 3, 2)
@@ -154,17 +163,29 @@ func Test_BitcoinPrecompile_ValidatorsContract(t *testing.T) {
 	}
 
 	t.Run("proof of possession", func(t *testing.T) {
-		msg := []byte("registration message of validator 1")
+		// Registration.sol passes the 32-byte registration message hash
+		msg := bytes32("registration message of validator 1")
 
 		sig, err := f.Wallets[1].MultiSig.SignPoP(msg)
 		require.NoError(t, err)
 
 		ok, gasUsed := isValid(msg, sig, f.PaymentKey(1), false)
 		require.True(t, ok)
-		require.Greater(t, gasUsed, uint64(30_000)) // the precompile was charged
+		requireGasUsed(t, gasUsed, 30_000, 4_658) // the precompile charged its 30,000
 
-		ok, _ = isValid([]byte("another message"), sig, f.PaymentKey(1), false)
+		ok, _ = isValid(bytes32("another message"), sig, f.PaymentKey(1), false)
 		require.False(t, ok)
+
+		// a message that is not 32 bytes is false, whatever it is signed with
+		for _, size := range []int{0, 31, 33, 64, 4096} {
+			long := make([]byte, size)
+
+			longSig, err := f.Wallets[1].MultiSig.SignPoP(long)
+			require.NoError(t, err)
+
+			ok, _ = isValid(long, longSig, f.PaymentKey(1), false)
+			require.False(t, ok, "size %d", size)
+		}
 
 		ok, _ = isValid(msg, sig, f.PaymentKey(2), false)
 		require.False(t, ok)
@@ -183,11 +204,11 @@ func Test_BitcoinPrecompile_ValidatorsContract(t *testing.T) {
 	t.Run("payment and fee witness", func(t *testing.T) {
 		ok, gasUsed := isValid(f.Record, payment, f.PaymentKey(1), true)
 		require.True(t, ok)
-		require.GreaterOrEqual(t, gasUsed, uint64(30_000+3*3_500))
+		requireGasUsed(t, gasUsed, 30_000+3*3_500, 2_818) // 3 bridging inputs
 
 		ok, gasUsed = isValid(f.Record, fee, f.FeeKey(1), true)
 		require.True(t, ok)
-		require.GreaterOrEqual(t, gasUsed, uint64(30_000+4*3_500))
+		requireGasUsed(t, gasUsed, 30_000+4*3_500, 2_830) // 2 fee inputs of b and 2 of cancel_b
 	})
 
 	t.Run("invalid witnesses", func(t *testing.T) {
@@ -256,5 +277,12 @@ func Test_BitcoinPrecompile_ValidatorsContract_LargeWitness(t *testing.T) {
 	ok, gasUsed, err := v.call(caller, methodAreValid, bitcoinChainID, f.Record, payment, fee, validatorAddrs[0])
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.GreaterOrEqual(t, gasUsed, uint64(30_000+72*3_500+30_000+2*3_500))
+	requireGasUsed(t, gasUsed, 30_000+72*3_500+30_000+2*3_500, 11_465)
+}
+
+// bytes32 returns the sha256 of s, a 32-byte message like the registration message hash.
+func bytes32(s string) []byte {
+	h := sha256.Sum256([]byte(s))
+
+	return h[:]
 }

@@ -709,13 +709,11 @@ func (t *Transition) apply(msg *types.Transaction) (*runtime.ExecutionResult, er
 	t.ctx.Origin = msg.From()
 
 	// set up initial access list
-	initialAccessList := runtime.NewAccessList()
+	t.accessList = runtime.NewAccessList()
 	if t.config.Berlin {
 		// populate access list in case Berlin fork is active
-		initialAccessList.PrepareAccessList(msg.From(), msg.To(), t.precompiles.Addrs, msg.AccessList())
+		t.PopulateAccessList(msg.From(), msg.To(), msg.AccessList())
 	}
-
-	t.accessList = initialAccessList
 
 	var result *runtime.ExecutionResult
 	if msg.IsContractCreation() {
@@ -1384,8 +1382,9 @@ func (t *Transition) RevertToSnapshot(snapshot int) error {
 }
 
 // PopulateAccessList populates access list based on the provided access list
+// The precompiles that exist under the current forks are warm, no others.
 func (t *Transition) PopulateAccessList(from types.Address, to *types.Address, acl types.TxAccessList) {
-	t.accessList.PrepareAccessList(from, to, t.precompiles.Addrs, acl)
+	t.accessList.PrepareAccessList(from, to, t.precompiles.AddrsFor(&t.config), acl)
 }
 
 func (t *Transition) AddSlotToAccessList(addr types.Address, slot types.Hash) {

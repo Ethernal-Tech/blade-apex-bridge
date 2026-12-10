@@ -30,11 +30,11 @@ func bitcoinFuzzSeeds(tb testing.TB) [][]byte {
 	f := bitcointest.New(tb, 4, 3, 2)
 	payment, fee := f.Witnesses(tb, 0)
 
-	pop, err := f.Wallets[0].MultiSig.SignPoP([]byte("pop"))
+	pop, err := f.Wallets[0].MultiSig.SignPoP(bytes32("pop"))
 	require.NoError(tb, err)
 
 	seeds = append(seeds,
-		enc([]byte("pop"), pop, f.PaymentKey(0), false),
+		enc(bytes32("pop"), pop, f.PaymentKey(0), false),
 		enc(f.Record, payment, f.PaymentKey(0), true),
 		enc(f.Record, fee, f.FeeKey(0), true),
 		enc(nil, nil, [32]byte{}, true),

@@ -47,6 +47,8 @@ type Precompiled struct {
 	buf       []byte
 	contracts map[types.Address]contract
 	Addrs     []types.Address
+	// addrsWithoutBitcoin is Addrs before the Bitcoin precompile fork
+	addrsWithoutBitcoin []types.Address
 }
 
 // NewPrecompiled creates a new runtime for the precompiled contracts
@@ -104,6 +106,10 @@ func (p *Precompiled) register(precompileAddrRaw string, b contract) {
 	precompileAddr := types.StringToAddress(precompileAddrRaw)
 	p.contracts[precompileAddr] = b
 	p.Addrs = append(p.Addrs, precompileAddr)
+
+	if precompileAddr != bitcoinPrecompileAddr {
+		p.addrsWithoutBitcoin = append(p.addrsWithoutBitcoin, precompileAddr)
+	}
 }
 
 var (
@@ -112,7 +118,21 @@ var (
 	seven = types.StringToAddress("7")
 	eight = types.StringToAddress("8")
 	nine  = types.StringToAddress("9")
+
+	bitcoinPrecompileAddr = contracts.BitcoinVerifySignaturePrecompile
 )
+
+// AddrsFor returns the addresses of the precompiles that exist under the given forks. This is
+// the set that is warm at the start of a transaction (EIP-2929): an address that is not yet a
+// precompile must stay cold, or the gas of a transaction that touches it would differ from a
+// node without the precompile.
+func (p *Precompiled) AddrsFor(config *chain.ForksInTime) []types.Address {
+	if config.BitcoinPrecompile {
+		return p.Addrs
+	}
+
+	return p.addrsWithoutBitcoin
+}
 
 // CanRun implements the runtime interface
 func (p *Precompiled) CanRun(c *runtime.Contract, _ runtime.Host, config *chain.ForksInTime) bool {
@@ -135,6 +155,12 @@ func (p *Precompiled) CanRun(c *runtime.Contract, _ runtime.Host, config *chain.
 	// istanbul precompiles
 	if c.CodeAddress == nine {
 		return config.Istanbul
+	}
+
+	// Before its fork the Bitcoin precompile address is an ordinary address, as on a node
+	// that does not have the precompile
+	if c.CodeAddress == bitcoinPrecompileAddr {
+		return config.BitcoinPrecompile
 	}
 
 	return true

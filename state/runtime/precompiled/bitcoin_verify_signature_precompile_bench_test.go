@@ -1,6 +1,7 @@
 package precompiled
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/0xPolygon/polygon-edge/helper/hex"
@@ -10,15 +11,17 @@ import (
 )
 
 func Test_bitcoinVerifySignaturePrecompile_MaxRecord(t *testing.T) {
-	for _, many := range []bool{false, true} {
-		f := bitcointest.NewMaxRecord(t, many)
-		payment, fee := f.Witnesses(t, 5)
+	for _, n := range []int{4, 20} {
+		for _, many := range []bool{false, true} {
+			f := bitcointest.NewMaxRecord(t, n, many)
+			payment, fee := f.Witnesses(t, 3)
 
-		require.Equal(t, 1, int(payment[32]))
-		require.Greater(t, len(f.Record), 19_000)
+			require.Equal(t, 1, int(payment[32]))
+			require.Greater(t, len(f.Record), 15_000)
 
-		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, f.Record, payment, f.PaymentKey(5), true)))
-		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, f.Record, fee, f.FeeKey(5), true)))
+			require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, f.Record, payment, f.PaymentKey(3), true)))
+			require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, f.Record, fee, f.FeeKey(3), true)))
+		}
 	}
 }
 
@@ -62,10 +65,10 @@ func BenchmarkBitcoinVerifySignature(b *testing.B) {
 
 	b.Run("pop", func(b *testing.B) {
 		f := bitcointest.New(b, 4, 1, 1)
-		sig, err := f.Wallets[0].MultiSig.SignPoP(make([]byte, 100))
+		sig, err := f.Wallets[0].MultiSig.SignPoP(make([]byte, 32))
 		require.NoError(b, err)
 
-		bench(b, encodeBitcoinVerifySignature(b, make([]byte, 100), sig, f.PaymentKey(0), false))
+		bench(b, encodeBitcoinVerifySignature(b, make([]byte, 32), sig, f.PaymentKey(0), false))
 	})
 
 	for _, c := range []struct {
@@ -105,16 +108,18 @@ func BenchmarkBitcoinVerifySignature(b *testing.B) {
 		})
 	}
 
-	for _, c := range []struct {
-		name string
-		many bool
-	}{{"max-record-large-script", false}, {"max-record-many-outputs", true}} {
-		b.Run("n20/payment-1/"+c.name, func(b *testing.B) {
-			f := bitcointest.NewMaxRecord(b, c.many)
-			payment, _ := f.Witnesses(b, 0)
+	for _, n := range []int{4, 20} {
+		for _, c := range []struct {
+			name string
+			many bool
+		}{{"max-record-large-script", false}, {"max-record-many-outputs", true}} {
+			b.Run(fmt.Sprintf("n%d/payment-1/%s", n, c.name), func(b *testing.B) {
+				f := bitcointest.NewMaxRecord(b, n, c.many)
+				payment, _ := f.Witnesses(b, 0)
 
-			b.Logf("record %d bytes", len(f.Record))
-			bench(b, encodeBitcoinVerifySignature(b, f.Record, payment, f.PaymentKey(0), true))
-		})
+				b.Logf("record %d bytes", len(f.Record))
+				bench(b, encodeBitcoinVerifySignature(b, f.Record, payment, f.PaymentKey(0), true))
+			})
+		}
 	}
 }

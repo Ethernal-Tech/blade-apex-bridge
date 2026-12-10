@@ -116,14 +116,14 @@ func (f *Fixture) Witnesses(tb testing.TB, i int) (payment, fee []byte) {
 func (f *Fixture) PaymentKey(i int) [32]byte { return f.Wallets[i].MultiSig.PublicKey() }
 func (f *Fixture) FeeKey(i int) [32]byte     { return f.Wallets[i].Fee.PublicKey() }
 
-// NewMaxRecord builds the largest batch record DecodeBatch accepts, with 20 validators
+// NewMaxRecord builds the largest batch record DecodeBatch accepts, with n validators
 // (the largest scripts), one bridging input and one fee input (so a payment witness has a single
 // signature). With manyOutputs the room of b and cancel_b is filled with small outputs, otherwise
 // with one output with a large OP_RETURN script.
-func NewMaxRecord(tb testing.TB, manyOutputs bool) *Fixture {
+func NewMaxRecord(tb testing.TB, n int, manyOutputs bool) *Fixture {
 	tb.Helper()
 
-	f := New(tb, 20, 1, 1)
+	f := New(tb, n, 1, 1)
 
 	fill := func(tx *wire.MsgTx) {
 		valid := func() bool {

@@ -1,7 +1,6 @@
 package precompiled
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 
@@ -31,6 +30,12 @@ const (
 	// BitcoinKeyWitness: it follows the 32-byte x-only key.
 	bitcoinWitnessCountOffset = bitcoinwallet.XOnlyPubKeySize
 
+	// bitcoinPoPDataSize and bitcoinPoPSignatureSize are the only sizes a proof of possession
+	// may have: Registration.sol signs the 32-byte registration message hash, and a BIP340
+	// signature is 64 bytes. Fixing the size keeps the work, and so the 30,000 gas, constant.
+	bitcoinPoPDataSize      = 32
+	bitcoinPoPSignatureSize = bitcoinwallet.SignatureSize
+
 	abiWordSize = 32
 	// bitcoinInputHeadSize is the head of abi.encode(bytes, bytes, bytes32, bool): two offsets,
 	// the key and the flag.
@@ -42,8 +47,10 @@ var errBitcoinInputABI = errors.New("invalid bitcoin verify signature input enco
 // bitcoinVerifySignaturePrecompile verifies Bitcoin (BIP340 Schnorr) signatures for the bridge
 // contracts. It is called as abi.encode(bytes data, bytes signature, bytes32 xOnlyKey, bool isTx):
 //
-//   - isTx == false: signature is a 64-byte BIP340 signature over the tagged hash
-//     TaggedHash("Skyline/BTC/PoP", data), a proof of possession of the key.
+//   - isTx == false: data is a 32-byte message (the registration message hash) and signature a
+//     64-byte BIP340 signature over the tagged hash TaggedHash("Skyline/BTC/PoP", data), a proof
+//     of possession of the key. Any other size of data or signature is false, checked before
+//     anything is hashed, so a proof of possession costs the same 30,000 gas whatever is sent.
 //   - isTx == true: data is a batch record v1 and signature a BitcoinKeyWitness (see the
 //     bitcoin-infrastructure wallet package). The witness must carry the key, one valid
 //     BIP341 script-path signature for every input of b and cancel_b that the key's script
@@ -101,21 +108,26 @@ func (c *bitcoinVerifySignaturePrecompile) run(input []byte, _ types.Address, _ 
 		return boolToABI(verifyBitcoinBatchWitness(in)), nil
 	}
 
+	if len(in.data) != bitcoinPoPDataSize || len(in.signature) != bitcoinPoPSignatureSize {
+		return abiBoolFalse, nil
+	}
+
 	return boolToABI(bitcoinwallet.VerifyPoP(in.key, in.data, in.signature) == nil), nil
 }
 
-// verifyBitcoinBatchWitness checks the cheap conditions first, so that a witness that cannot be
-// valid never reaches the record decoder.
+// verifyBitcoinBatchWitness decodes the witness before the record, so that a witness that cannot
+// be valid never reaches the record decoder, which is the expensive part.
 func verifyBitcoinBatchWitness(in *bitcoinVerifySignatureInput) bool {
-	sig := in.signature
-
-	// the witness is signed by the key the contract passed
-	if len(sig) <= bitcoinWitnessCountOffset || !bytes.Equal(sig[:bitcoinWitnessCountOffset], in.key[:]) {
+	// DecodeBitcoinKeyWitness is cheap: it parses the key, the count (at most 80) and requires
+	// the exact length. Its count check also makes the zero count impossible to pass below.
+	witness, err := bitcoinwallet.DecodeBitcoinKeyWitness(in.signature)
+	if err != nil || len(witness.Signatures) == 0 {
 		return false
 	}
 
-	// 0 signatures never verifies, more than the cap is not charged for (see gas)
-	if count := sig[bitcoinWitnessCountOffset]; count == 0 || count > BitcoinVerifySignatureMaxWitnessSignatures {
+	// The witness must be signed by the key the contract passed. VerifyBatchWitness checks this
+	// too; checking it here is an early exit that skips the record decoding for a foreign witness.
+	if witness.PubKey != in.key {
 		return false
 	}
 
@@ -123,7 +135,7 @@ func verifyBitcoinBatchWitness(in *bitcoinVerifySignatureInput) bool {
 	// one of the two scripts, one signature per input of that script (b first, then cancel_b
 	// at len(b.inputs)+j), strictly ascending by index so no input repeats, and every signature
 	// to verify against its BIP341 script-path sighash (SIGHASH_DEFAULT).
-	return bitcoinwallet.VerifyBatchWitness(in.data, sig, in.key) == nil
+	return bitcoinwallet.VerifyBatchWitness(in.data, in.signature, in.key) == nil
 }
 
 func boolToABI(v bool) []byte {
@@ -137,7 +149,7 @@ func boolToABI(v bool) []byte {
 // parseBitcoinVerifySignatureInput decodes abi.encode(bytes, bytes, bytes32, bool) without
 // copying. It accepts only the canonical encoding that abi.encode produces: the data starts right
 // after the head, the signature right after the padded data, nothing follows the padded signature,
-// the flag is 0 or 1. It runs in constant time.
+// the padding is zero, the flag is 0 or 1. It runs in constant time.
 func parseBitcoinVerifySignatureInput(input []byte) (*bitcoinVerifySignatureInput, error) {
 	if len(input) < bitcoinInputHeadSize+2*abiWordSize {
 		return nil, errBitcoinInputABI
@@ -175,6 +187,12 @@ func parseBitcoinVerifySignatureInput(input []byte) (*bitcoinVerifySignatureInpu
 		return nil, errBitcoinInputABI
 	}
 
+	// the padding of both byte arrays is zero, as abi.encode writes it
+	if !isZero(input[dataStart+dataLen:signatureOffset]) ||
+		!isZero(input[signatureStart+signatureLen:]) {
+		return nil, errBitcoinInputABI
+	}
+
 	in := &bitcoinVerifySignatureInput{
 		data:      input[dataStart : dataStart+dataLen],
 		signature: input[signatureStart : signatureStart+signatureLen],
@@ -183,6 +201,16 @@ func parseBitcoinVerifySignatureInput(input []byte) (*bitcoinVerifySignatureInpu
 	copy(in.key[:], input[2*abiWordSize:3*abiWordSize])
 
 	return in, nil
+}
+
+func isZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // wordAsUint returns the 32-byte big-endian word as an uint64, or the maximum when it does not fit.

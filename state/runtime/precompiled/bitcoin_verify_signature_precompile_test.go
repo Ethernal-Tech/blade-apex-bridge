@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/0xPolygon/polygon-edge/chain"
 	"github.com/0xPolygon/polygon-edge/contracts"
@@ -77,7 +78,9 @@ func Test_bitcoinVerifySignaturePrecompile_PoP(t *testing.T) {
 	other, err := bitcoinwallet.GenerateKey()
 	require.NoError(t, err)
 
-	msg := []byte("registration of validator 1")
+	// Registration.sol passes the 32-byte registration message hash
+	msgHash := sha256.Sum256([]byte("registration of validator 1"))
+	msg := msgHash[:]
 
 	sig, err := key.SignPoP(msg)
 	require.NoError(t, err)
@@ -86,10 +89,33 @@ func Test_bitcoinVerifySignaturePrecompile_PoP(t *testing.T) {
 		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, msg, sig, key.PublicKey(), false)))
 	})
 
-	t.Run("empty message", func(t *testing.T) {
-		s, err := key.SignPoP(nil)
-		require.NoError(t, err)
-		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, nil, s, key.PublicKey(), false)))
+	t.Run("message that is not 32 bytes is false even with a valid signature over it", func(t *testing.T) {
+		for _, size := range []int{0, 1, 31, 33, 64, 1 << 20} {
+			m := make([]byte, size)
+			s, err := key.SignPoP(m)
+			require.NoError(t, err)
+
+			require.Equal(t, abiBoolFalse, runBitcoin(t, encodeBitcoinVerifySignature(t, m, s, key.PublicKey(), false)), "size %d", size)
+		}
+	})
+
+	t.Run("large message does no hashing work", func(t *testing.T) {
+		// Hashing 1 MiB takes at least ~0.4 ms even with SHA extensions; rejecting it by size
+		// takes microseconds. The fastest of several runs is compared to filter out scheduling noise.
+		big := make([]byte, 1<<20)
+		input := encodeBitcoinVerifySignature(t, big, sig, key.PublicKey(), false)
+		fastest := time.Hour
+
+		for range 30 {
+			start := time.Now().UTC()
+			out := runBitcoin(t, input)
+
+			fastest = min(fastest, time.Since(start))
+
+			require.Equal(t, abiBoolFalse, out)
+		}
+
+		require.Less(t, fastest, 100*time.Microsecond)
 	})
 
 	t.Run("wrong tag", func(t *testing.T) {
@@ -114,7 +140,7 @@ func Test_bitcoinVerifySignaturePrecompile_PoP(t *testing.T) {
 	})
 
 	t.Run("wrong message", func(t *testing.T) {
-		require.Equal(t, abiBoolFalse, runBitcoin(t, encodeBitcoinVerifySignature(t, []byte("x"), sig, key.PublicKey(), false)))
+		require.Equal(t, abiBoolFalse, runBitcoin(t, encodeBitcoinVerifySignature(t, make([]byte, 32), sig, key.PublicKey(), false)))
 	})
 
 	t.Run("key that is not on the curve", func(t *testing.T) {
@@ -359,6 +385,13 @@ func Test_bitcoinVerifySignaturePrecompile_BatchWitness(t *testing.T) {
 func Test_bitcoinVerifySignaturePrecompile_InvalidInput(t *testing.T) {
 	prec := &bitcoinVerifySignaturePrecompile{}
 	valid := encodeBitcoinVerifySignature(t, []byte("data"), make([]byte, 64), [32]byte{1}, false)
+	validPadded := encodeBitcoinVerifySignature(t, []byte("data"), make([]byte, 33), [32]byte{1}, false)
+
+	// the unmodified inputs are fine: only the padding makes the inputs below invalid
+	for _, in := range [][]byte{valid, validPadded} {
+		_, err := prec.run(in, types.ZeroAddress, nil)
+		require.NoError(t, err)
+	}
 
 	inputs := map[string][]byte{
 		"nil":               nil,
@@ -373,6 +406,10 @@ func Test_bitcoinVerifySignaturePrecompile_InvalidInput(t *testing.T) {
 		"huge sig length":   withWord(valid, 6, ^uint64(0)>>1),
 		"offset overflow":   withWord(valid, 0, ^uint64(0)),
 		"high bytes in len": withHighByte(valid, 4),
+		// abi.encode pads with zeros; a non-zero padding byte is not its encoding
+		"data padding":      withByte(valid, 160+4, 1),
+		"data padding last": withByte(valid, 160+31, 0x80),
+		"signature padding": withByte(validPadded, 224+33, 1),
 	}
 
 	for name, input := range inputs {
@@ -386,6 +423,13 @@ func Test_bitcoinVerifySignaturePrecompile_InvalidInput(t *testing.T) {
 func withWord(input []byte, word int, v uint64) []byte {
 	out := append([]byte{}, input...)
 	binary.BigEndian.PutUint64(out[word*32+24:], v)
+
+	return out
+}
+
+func withByte(input []byte, offset int, v byte) []byte {
+	out := append([]byte{}, input...)
+	out[offset] = v
 
 	return out
 }
@@ -462,10 +506,13 @@ func Test_bitcoinVerifySignaturePrecompile_Gas(t *testing.T) {
 func Test_bitcoinVerifySignaturePrecompile_Run(t *testing.T) {
 	// the full Precompiled.Run path: lookup by address, gas accounting, out of gas
 	p := NewPrecompiled()
+	forks := chain.AllForksEnabled.At(0)
 	f := bitcointest.New(t, 4, 5, 2)
 	payment, fee := f.Witnesses(t, 3)
 
-	pop, err := f.Wallets[3].MultiSig.SignPoP([]byte("pop"))
+	popMessage, popMessage2 := bytes32("pop"), bytes32("pop2")
+
+	pop, err := f.Wallets[3].MultiSig.SignPoP(popMessage)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -474,8 +521,8 @@ func Test_bitcoinVerifySignaturePrecompile_Run(t *testing.T) {
 		gas     uint64
 		wantRet []byte
 	}{
-		{"pop", encodeBitcoinVerifySignature(t, []byte("pop"), pop, f.PaymentKey(3), false), 30_000, abiBoolTrue},
-		{"pop invalid", encodeBitcoinVerifySignature(t, []byte("pop2"), pop, f.PaymentKey(3), false), 30_000, abiBoolFalse},
+		{"pop", encodeBitcoinVerifySignature(t, popMessage, pop, f.PaymentKey(3), false), 30_000, abiBoolTrue},
+		{"pop invalid", encodeBitcoinVerifySignature(t, popMessage2, pop, f.PaymentKey(3), false), 30_000, abiBoolFalse},
 		{"payment", encodeBitcoinVerifySignature(t, f.Record, payment, f.PaymentKey(3), true), 30_000 + 5*3_500, abiBoolTrue},
 		{"fee", encodeBitcoinVerifySignature(t, f.Record, fee, f.FeeKey(3), true), 30_000 + 4*3_500, abiBoolTrue},
 		{"invalid", encodeBitcoinVerifySignature(t, f.Record, payment, f.FeeKey(3), true), 30_000 + 5*3_500, abiBoolFalse},
@@ -487,27 +534,42 @@ func Test_bitcoinVerifySignaturePrecompile_Run(t *testing.T) {
 				return &runtime.Contract{CodeAddress: contracts.BitcoinVerifySignaturePrecompile, Input: c.input, Gas: gas}
 			}
 
-			require.True(t, p.CanRun(contract(0), nil, &chain.ForksInTime{}))
+			require.True(t, p.CanRun(contract(0), nil, &forks))
 
-			res := p.Run(contract(c.gas+1234), nil, &chain.ForksInTime{})
+			res := p.Run(contract(c.gas+1234), nil, &forks)
 			require.NoError(t, res.Err)
 			require.Equal(t, c.wantRet, res.ReturnValue)
 			require.Equal(t, uint64(1234), res.GasLeft)
 
 			// exactly the formula is enough, one less is out of gas
-			res = p.Run(contract(c.gas), nil, &chain.ForksInTime{})
+			res = p.Run(contract(c.gas), nil, &forks)
 			require.NoError(t, res.Err)
 			require.Equal(t, uint64(0), res.GasLeft)
 
-			res = p.Run(contract(c.gas-1), nil, &chain.ForksInTime{})
+			res = p.Run(contract(c.gas-1), nil, &forks)
 			require.ErrorIs(t, res.Err, runtime.ErrOutOfGas)
 			require.Empty(t, res.ReturnValue)
 		})
 	}
 
+	t.Run("before the fork the address is not a precompile and is not warm", func(t *testing.T) {
+		pre := forks
+		pre.BitcoinPrecompile = false
+
+		contract := &runtime.Contract{CodeAddress: contracts.BitcoinVerifySignaturePrecompile}
+
+		require.False(t, p.CanRun(contract, nil, &pre))
+		require.True(t, p.CanRun(contract, nil, &forks))
+		require.NotContains(t, p.AddrsFor(&pre), contracts.BitcoinVerifySignaturePrecompile)
+		require.Contains(t, p.AddrsFor(&forks), contracts.BitcoinVerifySignaturePrecompile)
+		// every other precompile is untouched
+		require.Len(t, p.AddrsFor(&pre), len(p.AddrsFor(&forks))-1)
+		require.Contains(t, p.AddrsFor(&pre), contracts.SolanaVerifySignaturePrecompile)
+	})
+
 	t.Run("malformed input fails and keeps no gas", func(t *testing.T) {
 		res := p.Run(&runtime.Contract{CodeAddress: contracts.BitcoinVerifySignaturePrecompile, Input: []byte{1, 2, 3}, Gas: 100_000},
-			nil, &chain.ForksInTime{})
+			nil, &forks)
 		require.ErrorIs(t, res.Err, runtime.ErrInvalidInputData)
 		require.Equal(t, uint64(0), res.GasLeft)
 	})
@@ -517,7 +579,7 @@ func Test_bitcoinVerifySignaturePrecompile_Run(t *testing.T) {
 		input := encodeBitcoinVerifySignature(t, f.Record, w, f.PaymentKey(3), true)
 
 		res := p.Run(&runtime.Contract{CodeAddress: contracts.BitcoinVerifySignaturePrecompile, Input: input, Gas: 400_000},
-			nil, &chain.ForksInTime{})
+			nil, &forks)
 		require.NoError(t, res.Err)
 		require.Equal(t, abiBoolFalse, res.ReturnValue)
 		require.Equal(t, uint64(400_000-310_000), res.GasLeft)
@@ -631,3 +693,58 @@ func Test_bitcoinVerifySignaturePrecompile_ParserMatchesABIEncoder(t *testing.T)
 }
 
 func keyBytes(k [32]byte) []byte { return k[:] }
+
+// bytes32 returns the sha256 of s, a 32-byte message like the registration message hash.
+func bytes32(s string) []byte {
+	h := sha256.Sum256([]byte(s))
+
+	return h[:]
+}
+
+// A malformed witness is rejected before the record is decoded: decoding a 20 kB record allocates
+// hundreds of objects (see decodeAllocs), rejecting the witness a few.
+func Test_bitcoinVerifySignaturePrecompile_WitnessIsCheckedBeforeRecord(t *testing.T) {
+	f := bitcointest.NewMaxRecord(t, 4, true)
+	payment, _ := f.Witnesses(t, 1)
+	key := f.PaymentKey(1)
+
+	allocs := func(witness []byte) float64 {
+		input := encodeBitcoinVerifySignature(t, f.Record, witness, key, true)
+
+		return testing.AllocsPerRun(20, func() {
+			out, err := (&bitcoinVerifySignaturePrecompile{}).run(input, types.ZeroAddress, nil)
+			require.NoError(t, err)
+			require.Equal(t, abiBoolFalse, out)
+		})
+	}
+
+	// the same witness, valid but for the record: the record is decoded and many objects allocated
+	otherRecord := bitcointest.New(t, 4, 1, 1)
+	otherInput := encodeBitcoinVerifySignature(t, otherRecord.Record, payment, key, true)
+	decodeAllocs := testing.AllocsPerRun(5, func() {
+		_, _ = (&bitcoinVerifySignaturePrecompile{}).run(otherInput, types.ZeroAddress, nil)
+	})
+	require.Greater(t, decodeAllocs, 100.0)
+
+	offCurve := append([]byte{}, payment...)
+	for i := range 32 {
+		offCurve[i] = 0xff
+	}
+
+	for name, witness := range map[string][]byte{
+		"truncated by one byte": payment[:len(payment)-1],
+		"one byte too long":     append(append([]byte{}, payment...), 0),
+		"zero count":            append(append([]byte{}, payment[:32]...), 0),
+		"no count":              payment[:32],
+	} {
+		require.Less(t, allocs(witness), 30.0, name)
+	}
+
+	// the key is not on the curve: the contract passes the same bytes, and neither is a key
+	input := encodeBitcoinVerifySignature(t, f.Record, offCurve, [32]byte(offCurve[:32]), true)
+	require.Less(t, testing.AllocsPerRun(20, func() {
+		out, err := (&bitcoinVerifySignaturePrecompile{}).run(input, types.ZeroAddress, nil)
+		require.NoError(t, err)
+		require.Equal(t, abiBoolFalse, out)
+	}), 30.0)
+}
