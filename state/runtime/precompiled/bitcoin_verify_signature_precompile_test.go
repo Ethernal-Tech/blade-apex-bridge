@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/0xPolygon/polygon-edge/chain"
 	"github.com/0xPolygon/polygon-edge/contracts"
@@ -100,23 +99,29 @@ func Test_bitcoinVerifySignaturePrecompile_PoP(t *testing.T) {
 		}
 	})
 
-	t.Run("large message does no hashing work", func(t *testing.T) {
-		// Hashing 1 MiB takes at least ~0.4 ms even with SHA extensions; rejecting it by size
-		// takes microseconds. The fastest of several runs is compared to filter out scheduling noise.
-		big := make([]byte, 1<<20)
-		input := encodeBitcoinVerifySignature(t, big, sig, key.PublicKey(), false)
-		fastest := time.Hour
+	t.Run("AD-1267: the signature check is not reached for a message that is not 32 bytes", func(t *testing.T) {
+		var calls int
 
-		for range 30 {
-			start := time.Now().UTC()
-			out := runBitcoin(t, input)
+		orig := bitcoinVerifyPoP
+		bitcoinVerifyPoP = func(k bitcoinwallet.XOnlyPubKey, m, s []byte) error {
+			calls++
 
-			fastest = min(fastest, time.Since(start))
-
-			require.Equal(t, abiBoolFalse, out)
+			return orig(k, m, s)
 		}
 
-		require.Less(t, fastest, 100*time.Microsecond)
+		t.Cleanup(func() { bitcoinVerifyPoP = orig })
+
+		for _, size := range []int{0, 31, 33, 1 << 20} {
+			input := encodeBitcoinVerifySignature(t, make([]byte, size), sig, key.PublicKey(), false)
+			require.Equal(t, abiBoolFalse, runBitcoin(t, input), "size %d", size)
+		}
+
+		// a signature that is not 64 bytes does not reach it either
+		require.Equal(t, abiBoolFalse, runBitcoin(t, encodeBitcoinVerifySignature(t, msg, sig[:63], key.PublicKey(), false)))
+		require.Equal(t, 0, calls)
+
+		require.Equal(t, abiBoolTrue, runBitcoin(t, encodeBitcoinVerifySignature(t, msg, sig, key.PublicKey(), false)))
+		require.Equal(t, 1, calls)
 	})
 
 	t.Run("wrong tag", func(t *testing.T) {

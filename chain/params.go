@@ -200,7 +200,7 @@ type ForksInTime struct {
 func (f ForksInTime) String() string {
 	return fmt.Sprintf("EIP150: %t, EIP158: %t, EIP155: %t, "+
 		"Homestead: %t, Byzantium: %t, Constantinople: %t, "+
-		"Petersburg: %t, Istanbul: %t, Berlin: %t, London: %t"+
+		"Petersburg: %t, Istanbul: %t, Berlin: %t, London: %t, "+
 		"Governance: %t, EIP3855: %t, EIP3607: %t, BitcoinPrecompile: %t",
 		f.EIP150, f.EIP158, f.EIP155,
 		f.Homestead, f.Byzantium, f.Constantinople, f.Petersburg,

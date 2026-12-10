@@ -42,6 +42,10 @@ const (
 	bitcoinInputHeadSize = 4 * abiWordSize
 )
 
+// bitcoinVerifyPoP checks a proof of possession. It is a variable so that a test can record
+// whether run() reaches it: it must not for a size that is not allowed.
+var bitcoinVerifyPoP = bitcoinwallet.VerifyPoP
+
 var errBitcoinInputABI = errors.New("invalid bitcoin verify signature input encoding")
 
 // bitcoinVerifySignaturePrecompile verifies Bitcoin (BIP340 Schnorr) signatures for the bridge
@@ -112,7 +116,7 @@ func (c *bitcoinVerifySignaturePrecompile) run(input []byte, _ types.Address, _ 
 		return abiBoolFalse, nil
 	}
 
-	return boolToABI(bitcoinwallet.VerifyPoP(in.key, in.data, in.signature) == nil), nil
+	return boolToABI(bitcoinVerifyPoP(in.key, in.data, in.signature) == nil), nil
 }
 
 // verifyBitcoinBatchWitness decodes the witness before the record, so that a witness that cannot
