@@ -24,6 +24,7 @@ type ApexNetworkTypes struct {
 	IsArbitrumEnabled bool
 	IsScrollEnabled   bool
 	IsUnichainEnabled bool
+	IsTempoEnabled    bool
 	IsSolanaEnabled   bool
 }
 
@@ -40,6 +41,7 @@ type ApexNetworkTypesParams struct {
 	ArbitrumConfig *TestEVMChainConfig
 	ScrollConfig   *TestEVMChainConfig
 	UnichainConfig *TestEVMChainConfig
+	TempoConfig    *TestEVMChainConfig
 
 	SolanaConfig *TestSolanaChainConfig
 }
@@ -78,6 +80,7 @@ func NewApexNetworkTypes(p ApexNetworkTypesParams) *ApexNetworkTypes {
 		IsArbitrumEnabled: p.ArbitrumConfig != nil && p.ArbitrumConfig.IsEnabled,
 		IsScrollEnabled:   p.ScrollConfig != nil && p.ScrollConfig.IsEnabled,
 		IsUnichainEnabled: p.UnichainConfig != nil && p.UnichainConfig.IsEnabled,
+		IsTempoEnabled:    p.TempoConfig != nil && p.TempoConfig.IsEnabled,
 		IsSolanaEnabled:   solanaIsEnabled,
 	}
 }
@@ -95,6 +98,7 @@ func NewApexNetworkTypesFromSystem(apex *ApexSystem) *ApexNetworkTypes {
 		ArbitrumConfig: apex.Config.ArbitrumConfig,
 		ScrollConfig:   apex.Config.ScrollConfig,
 		UnichainConfig: apex.Config.UnichainConfig,
+		TempoConfig:    apex.Config.TempoConfig,
 		SolanaConfig:   apex.Config.SolanaConfig,
 	})
 }
@@ -111,6 +115,7 @@ type apexUserWallets struct {
 	Arbitrum *crypto.ECDSAKey
 	Scroll   *crypto.ECDSAKey
 	Unichain *crypto.ECDSAKey
+	Tempo    *crypto.ECDSAKey
 	Solana   *solanawallet.Wallet
 }
 
@@ -158,6 +163,10 @@ type TestApexUser struct {
 	UnichainWallet    *crypto.ECDSAKey
 	UnichainAddress   types.Address
 
+	HasTempoWallet bool
+	TempoWallet    *crypto.ECDSAKey
+	TempoAddress   types.Address
+
 	HasSolanaWallet bool
 	SolanaWallet    *solanawallet.Wallet
 	SolanaAddress   string
@@ -187,6 +196,8 @@ func NewTestApexUser(
 		scrollUserAddress                                 = types.Address{}
 		unichainWallet      *crypto.ECDSAKey              = nil
 		unichainUserAddress                               = types.Address{}
+		tempoWallet         *crypto.ECDSAKey              = nil
+		tempoUserAddress                                  = types.Address{}
 		solanaWallet        *solanawallet.Wallet          = nil
 		solanaUserAddress                                 = ""
 	)
@@ -297,6 +308,15 @@ func NewTestApexUser(
 		unichainUserAddress = unichainWallet.Address()
 	}
 
+	if networks.IsTempoEnabled {
+		tempoWallet, err = crypto.GenerateECDSAKey()
+		if err != nil {
+			return nil, err
+		}
+
+		tempoUserAddress = tempoWallet.Address()
+	}
+
 	if networks.IsSolanaEnabled {
 		solanaWallet, err = solanawallet.NewWallet()
 		if err != nil {
@@ -339,6 +359,9 @@ func NewTestApexUser(
 		UnichainWallet:    unichainWallet,
 		UnichainAddress:   unichainUserAddress,
 		HasUnichainWallet: networks.IsUnichainEnabled,
+		TempoWallet:       tempoWallet,
+		TempoAddress:      tempoUserAddress,
+		HasTempoWallet:    networks.IsTempoEnabled,
 		HasSolanaWallet:   networks.IsSolanaEnabled,
 		SolanaWallet:      solanaWallet,
 		SolanaAddress:     solanaUserAddress,
@@ -353,7 +376,7 @@ func NewExistingTestApexUser(
 		vectorUserAddress, cardanoUserAddress *cardanowallet.CardanoAddress
 		nexusUserAddress, polygonUserAddress, ethereumUserAddress,
 		katanaUserAddress, seiUserAddress, arbitrumUserAddress,
-		scrollUserAddress, unichainUserAddress types.Address
+		scrollUserAddress, unichainUserAddress, tempoUserAddress types.Address
 	)
 
 	primeUserAddress, err := GetAddress(networks.Prime, wallets.Prime)
@@ -407,6 +430,10 @@ func NewExistingTestApexUser(
 		unichainUserAddress = wallets.Unichain.Address()
 	}
 
+	if wallets.Tempo != nil && networks.IsTempoEnabled {
+		tempoUserAddress = wallets.Tempo.Address()
+	}
+
 	var solanaUserAddress string
 	if wallets.Solana != nil && networks.IsSolanaEnabled {
 		solanaUserAddress = wallets.Solana.PublicKey.String()
@@ -445,6 +472,9 @@ func NewExistingTestApexUser(
 		UnichainWallet:    wallets.Unichain,
 		UnichainAddress:   unichainUserAddress,
 		HasUnichainWallet: wallets.Unichain != nil,
+		TempoWallet:       wallets.Tempo,
+		TempoAddress:      tempoUserAddress,
+		HasTempoWallet:    wallets.Tempo != nil,
 		HasSolanaWallet:   wallets.Solana != nil,
 		SolanaWallet:      wallets.Solana,
 		SolanaAddress:     solanaUserAddress,
@@ -486,6 +516,8 @@ func (u *TestApexUser) GetEvmWallet(chain ChainID) (
 		return u.ScrollWallet, u.ScrollAddress
 	case ChainIDUnichain:
 		return u.UnichainWallet, u.UnichainAddress
+	case ChainIDTempo:
+		return u.TempoWallet, u.TempoAddress
 	}
 
 	return nil, types.Address{}
@@ -552,6 +584,12 @@ func (u *TestApexUser) GetAddress(chain ChainID) string {
 	case ChainIDUnichain:
 		if u.HasUnichainWallet {
 			return u.UnichainAddress.String()
+		}
+
+		return ""
+	case ChainIDTempo:
+		if u.HasTempoWallet {
+			return u.TempoAddress.String()
 		}
 
 		return ""
@@ -670,6 +708,17 @@ func (u *TestApexUser) GetPrivateKey(chain ChainID) (string, error) {
 		}
 
 		return "", fmt.Errorf("user doesn't have a unichain wallet")
+	case ChainIDTempo:
+		if u.HasTempoWallet {
+			pkBytes, err := u.TempoWallet.MarshallPrivateKey()
+			if err != nil {
+				return "", err
+			}
+
+			return hex.EncodeToString(pkBytes), nil
+		}
+
+		return "", fmt.Errorf("user doesn't have a tempo wallet")
 	case ChainIDSolana:
 		if u.HasSolanaWallet {
 			return u.SolanaWallet.PrivateKey.String(), nil
@@ -694,6 +743,7 @@ func (u *TestApexUser) HasWallet(chain ChainID) bool {
 		ChainIDArbitrum: u.HasArbitrumWallet,
 		ChainIDScroll:   u.HasScrollWallet,
 		ChainIDUnichain: u.HasUnichainWallet,
+		ChainIDTempo:    u.HasTempoWallet,
 		ChainIDSolana:   u.HasSolanaWallet,
 	}[chain]
 }

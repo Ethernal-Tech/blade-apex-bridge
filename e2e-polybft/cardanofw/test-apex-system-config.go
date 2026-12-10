@@ -498,6 +498,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 		asc.UnichainConfig.PreminesAddresses = make([]types.Address, 0, len(users))
 	}
 
+	if len(asc.TempoConfig.PreminesAddresses) == 0 {
+		asc.TempoConfig.PreminesAddresses = make([]types.Address, 0, len(users))
+	}
+
 	if len(asc.SolanaConfig.PreminesAddresses) == 0 {
 		asc.SolanaConfig.PreminesAddresses = make([]string, 0, len(users))
 	}
@@ -546,6 +550,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 
 		if user.HasUnichainWallet {
 			asc.UnichainConfig.PreminesAddresses = append(asc.UnichainConfig.PreminesAddresses, user.UnichainAddress)
+		}
+
+		if user.HasTempoWallet {
+			asc.TempoConfig.PreminesAddresses = append(asc.TempoConfig.PreminesAddresses, user.TempoAddress)
 		}
 
 		if user.HasSolanaWallet {

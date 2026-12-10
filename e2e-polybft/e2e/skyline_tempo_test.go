@@ -7,6 +7,7 @@ import (
 
 	"github.com/0xPolygon/polygon-edge/crypto"
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/cardanofw"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/e2ehelper"
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/tempofw"
 	"github.com/0xPolygon/polygon-edge/types"
 	infrawallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
@@ -41,7 +42,7 @@ func Test_SkylineTempo_Startup(t *testing.T) {
 	t.Run("Gateway hot wallet holds the pathUSD liquidity", func(t *testing.T) {
 		balances, err := tempo.GetAddressBalance(ctx, apex.TempoInfo.NativeTokenWalletAddress.String())
 		require.NoError(t, err)
-		require.Equal(t, tempoConfig.FundAmount, balances[infrawallet.AdaTokenName])
+		require.Equal(t, cardanofw.DfmToWei(tempoConfig.FundAmount), balances[infrawallet.AdaTokenName])
 	})
 
 	policies, err := tempofw.NewPolicies(tempo.RPCURL())
@@ -109,5 +110,37 @@ func Test_SkylineTempo_Startup(t *testing.T) {
 		require.NoError(t, policies.SetReceivePolicy(
 			holder, tempofw.RejectAllSendersPolicyID, tempofw.AllowAllPolicyID, types.ZeroAddress))
 		requireAllowed(t, cardanofw.PathUSDTokenID, holder.Address(), false)
+	})
+}
+
+// Test_SkylineTempo_HappyPath bridges pathUSD from Tempo to Cardano (cPathUSD) and back. A Tempo payout
+// also shows that the relayer pays gas in pathUSD, since Tempo has no native coin.
+//
+// Environment: docker with the tempo-localnet image, APEX_BRIDGE_BINARY built with Tempo support.
+func Test_SkylineTempo_HappyPath(t *testing.T) {
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithTempoConfig(cardanofw.NewTempoChainConfig(true)),
+		cardanofw.WithUserCnt(1),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	user := apex.Users[0]
+
+	t.Run("Tempo to Cardano", func(t *testing.T) {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDTempo, cardanofw.ChainIDCardano,
+			cardanofw.DfmToWei(big.NewInt(10_000_000)), cardanofw.PathUSDTokenID, true)
+	})
+
+	t.Run("Cardano to Tempo", func(t *testing.T) {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDCardano, cardanofw.ChainIDTempo,
+			cardanofw.DfmToWei(big.NewInt(5_000_000)), cardanofw.CPathUSDTokenID, true)
 	})
 }

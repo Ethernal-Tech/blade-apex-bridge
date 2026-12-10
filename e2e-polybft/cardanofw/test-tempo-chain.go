@@ -56,6 +56,7 @@ func NewTempoChainConfig(isEnabled bool) *TestEVMChainConfig {
 		ConfirmationStrategy: ConfirmationStrategyFinalized,
 		TreasuryAddress:      defaultEvmTreasuryAddress,
 		GatewayBranch:        TempoGatewayBranch,
+		CurrencyToken:        true,
 		LockUnlockTokens:     []EVMTokenInfo{},
 		MintTokens:           []EVMTokenInfo{},
 	}
@@ -159,10 +160,13 @@ func (tc *TestTempoChain) InitContracts(
 	)
 }
 
-// FundWallets funds the relayer, sets its fee token and adds pathUSD liquidity to the gateway
+// FundWallets funds the relayer and the test users, sets the relayer's fee token and adds pathUSD
+// liquidity to the gateway. pathUSD is the default fee token, so the users pay gas without setting one.
 func (tc *TestTempoChain) FundWallets(ctx context.Context) error {
-	if err := tempofw.FundAddress(ctx, tc.jsonRPCAddr, tc.relayerWallet.Address()); err != nil {
-		return err
+	for _, addr := range append([]types.Address{tc.relayerWallet.Address()}, tc.config.PreminesAddresses...) {
+		if err := tempofw.FundAddress(ctx, tc.jsonRPCAddr, addr); err != nil {
+			return err
+		}
 	}
 
 	if err := RunCommand(ResolveApexBridgeBinary(), []string{
@@ -219,9 +223,10 @@ func (tc *TestTempoChain) PopulateApexSystem(t *testing.T, apexSystem *ApexSyste
 	return nil
 }
 
-// GetAddressBalance returns the pathUSD balance: eth_getBalance on Tempo returns a placeholder
+// GetAddressBalance returns the pathUSD balance in wei, like every chain's balance in the tests:
+// eth_getBalance on Tempo returns a placeholder
 func (tc *TestTempoChain) GetAddressBalance(ctx context.Context, addr string) (map[string]*big.Int, error) {
-	balances, err := tc.TestEVMChain.GetAddressBalanceWithTokenName(ctx, addr, tempofw.PathUSDAddress.String())
+	balances, err := tc.GetAddressBalanceWithTokenName(ctx, addr, tempofw.PathUSDAddress.String())
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +236,8 @@ func (tc *TestTempoChain) GetAddressBalance(ctx context.Context, addr string) (m
 	}, nil
 }
 
+// GetAddressBalanceWithTokenName returns the balance of a TIP-20 token in wei (every Tempo stablecoin has
+// 6 decimals, like dfm)
 func (tc *TestTempoChain) GetAddressBalanceWithTokenName(
 	ctx context.Context, addr string, tokenName string,
 ) (map[string]*big.Int, error) {
@@ -238,7 +245,30 @@ func (tc *TestTempoChain) GetAddressBalanceWithTokenName(
 		return tc.GetAddressBalance(ctx, addr)
 	}
 
-	return tc.TestEVMChain.GetAddressBalanceWithTokenName(ctx, addr, tokenName)
+	balances, err := tc.TestEVMChain.GetAddressBalanceWithTokenName(ctx, addr, tokenName)
+	if err != nil {
+		return nil, err
+	}
+
+	for token, amount := range balances {
+		balances[token] = DfmToWei(amount)
+	}
+
+	return balances, nil
+}
+
+// BridgingRequest sends the request with the receiver amounts converted from wei to pathUSD units.
+// The fees come from the chain config, which is already in pathUSD units.
+func (tc *TestTempoChain) BridgingRequest(brParams BridgingRequestParams) (string, error) {
+	receivers := make(map[string]ReceiverAmount, len(brParams.Receivers))
+
+	for addr, receiver := range brParams.Receivers {
+		receivers[addr] = ReceiverAmount{TokenID: receiver.TokenID, Amount: WeiToDfm(receiver.Amount)}
+	}
+
+	brParams.Receivers = receivers
+
+	return tc.TestEVMChain.BridgingRequest(brParams)
 }
 
 // IsReceiverAllowed reports whether the gateway can credit the receiver with the token

@@ -19,6 +19,7 @@ import (
 	"github.com/0xPolygon/polygon-edge/crypto"
 
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/framework"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/tempofw"
 	"github.com/0xPolygon/polygon-edge/txrelayer"
 	"github.com/0xPolygon/polygon-edge/types"
 	infracommon "github.com/Ethernal-Tech/cardano-infrastructure/common"
@@ -201,6 +202,7 @@ func NewApexSystem(
 				NexusConfig: config.NexusConfig, PolygonConfig: config.PolygonConfig, EthereumConfig: config.EthereumConfig,
 				KatanaConfig: config.KatanaConfig, SeiConfig: config.SeiConfig, ArbitrumConfig: config.ArbitrumConfig,
 				ScrollConfig: config.ScrollConfig, UnichainConfig: config.UnichainConfig,
+				TempoConfig: config.TempoConfig,
 			}),
 		)
 		if err != nil {
@@ -252,6 +254,7 @@ func NewSkylineSystem(
 				NexusConfig: config.NexusConfig, PolygonConfig: config.PolygonConfig, SolanaConfig: config.SolanaConfig,
 				EthereumConfig: config.EthereumConfig, KatanaConfig: config.KatanaConfig, SeiConfig: config.SeiConfig,
 				ArbitrumConfig: config.ArbitrumConfig, ScrollConfig: config.ScrollConfig, UnichainConfig: config.UnichainConfig,
+				TempoConfig: config.TempoConfig,
 			}),
 		)
 		if err != nil {
@@ -1824,6 +1827,8 @@ func (a *ApexSystem) ValidateTreasuryAddressBalance(
 	opFee := a.GetMinOperationFee(chainID)
 	if chainID == ChainIDSolana {
 		opFee = LamportToWei(opFee)
+	} else if chainID == ChainIDTempo {
+		opFee = DfmToWei(opFee)
 	}
 
 	expectedBalance := new(big.Int).Add(previousBalance,
@@ -2599,6 +2604,10 @@ func (a *ApexSystem) destinationSendtxWaitParams(
 
 		if strings.HasPrefix(dstTokenName, "0x") {
 			tokenContractAddr = dstTokenName
+			dstTokenName = ""
+		} else if dstChain == ChainIDTempo && dstTokenName == cardanowallet.AdaTokenName {
+			// Tempo has no native coin: the currency is the pathUSD token
+			tokenContractAddr = tempofw.PathUSDAddress.String()
 			dstTokenName = ""
 		}
 	}

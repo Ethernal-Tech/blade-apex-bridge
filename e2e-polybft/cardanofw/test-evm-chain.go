@@ -84,6 +84,10 @@ type TestEVMChainConfig struct {
 	// GatewayBranch is the apex-evm-gateway branch the gateway is deployed from; empty means GatewayBranch
 	GatewayBranch string
 
+	// CurrencyToken is set on a chain without a native coin (Tempo): the currency is a token the gateway
+	// pulls with transferFrom, so sendtx gets --src-currency-token
+	CurrencyToken bool
+
 	// Tokens that should be locked/unlocked on this chain
 	LockUnlockTokens []EVMTokenInfo
 
@@ -1360,6 +1364,10 @@ func (ec *TestEVMChain) BridgingRequest(brParams BridgingRequestParams) (string,
 
 		if brParams.IsCurrencySrc {
 			params = append(params, "--src-token-name", infrawallet.AdaTokenName)
+
+			if ec.config.CurrencyToken {
+				params = append(params, "--src-currency-token")
+			}
 		} else if isTokenLockUnlock {
 			params = append(params,
 				"--native-token-wallet-contract-addr", ec.nativeTokenWalletAddr.String(),
