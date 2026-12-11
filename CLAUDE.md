@@ -30,6 +30,7 @@ Each Make target builds `artifacts/blade`, sets `EDGE_BINARY`, and filters by te
 | `test-e2e-skyline-bridge` | `SkylineBridge_` |
 | `test-e2e-skyline-bridge-mba` / `-cc` | `SkylineBridgeMBA_` / `SkylineBridgeCC_` |
 | `test-e2e-skyline-solana` | `SkylineSolana_` |
+| `test-e2e-skyline-bitcoin` | `SkylineBitcoin_` |
 | `test-e2e-refund-apex-bridge` / `-skyline-bridge` | `ApexRefund` / `SkylineRefund` |
 | `test-e2e-polybft` | every e2e test except ApexBridge |
 
@@ -46,7 +47,8 @@ Skyline targets need `npm i` in `cardano-smart-contracts/` first; the Make targe
 External binaries the e2e framework resolves through env vars, falling back to `PATH`
 (`e2e-polybft/cardanofw/test-apex-utils.go`): `APEX_BRIDGE_BINARY` (`apex-bridge`), `BLADE_BINARY`,
 `CARDANO_NODE_BINARY` / `CARDANO_NODE_11_BINARY`, `CARDANO_CLI_BINARY` / `CARDANO_CLI_11_BINARY`,
-`OGMIOS` / `OGMIOS_11_BINARY`, `SPL_TOKEN_BINARY`, `SOLANA_TEST_VALIDATOR_BINARY`. The `apex-bridge` on `PATH` is often stale: check it with
+`OGMIOS` / `OGMIOS_11_BINARY`, `SPL_TOKEN_BINARY`, `SOLANA_TEST_VALIDATOR_BINARY`, `BITCOIND_BINARY`,
+`ORD_BINARY` (see `e2e-polybft/btcfw/README.md`). The `apex-bridge` on `PATH` is often stale: check it with
 `go version -m $(which apex-bridge)` or set `APEX_BRIDGE_BINARY` to a fresh build of the sibling repo.
 
 Testnet suites (`test-testnet-*`, `fund-/defund-testnet-*`) talk to real networks and need
