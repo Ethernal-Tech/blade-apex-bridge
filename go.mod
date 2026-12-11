@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	cloud.google.com/go/secretmanager v1.24.0
 	github.com/0xPolygon/go-ibft v0.4.1-0.20240621090555-e81a63ff50d7
-	github.com/Ethernal-Tech/bitcoin-infrastructure v0.0.0-20261210091913-df5cf42bedec
+	github.com/Ethernal-Tech/bitcoin-infrastructure v0.0.0-20261211100346-e94e2f4c3473
 	github.com/Ethernal-Tech/blockchain-event-tracker v0.0.0-20240628125004-67308570b6e2
 	github.com/Ethernal-Tech/bn256 v0.0.0-20260512092402-9d67137eba57
 	github.com/Ethernal-Tech/cardano-infrastructure v0.0.0-20261120094405-a929f370b67e
