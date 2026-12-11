@@ -179,18 +179,7 @@ func (tc *TestTempoChain) FundWallets(ctx context.Context) error {
 		return err
 	}
 
-	pk, err := tc.admin.MarshallPrivateKey()
-	if err != nil {
-		return err
-	}
-
-	return RunCommand(ResolveApexBridgeBinary(), []string{
-		bridgeAdminCommand, "gateway-fund",
-		urlFlag, tc.jsonRPCAddr,
-		keyFlag, hex.EncodeToString(pk),
-		"--contract-addr", tc.gatewayAddr.String(),
-		"--amount", tc.config.FundAmount.String(),
-	}, os.Stdout)
+	return tc.runGatewayAdmin("gateway-fund", "--amount", tc.config.FundAmount.String())
 }
 
 func (tc *TestTempoChain) GenerateChainConfigs(indx int, validator *TestApexValidator) error {
@@ -273,39 +262,96 @@ func (tc *TestTempoChain) BridgingRequest(brParams BridgingRequestParams) (strin
 
 // IsReceiverAllowed reports whether the gateway can credit the receiver with the token
 func (tc *TestTempoChain) IsReceiverAllowed(tokenID uint16, receiver types.Address) (bool, error) {
-	rpc, err := tc.JSONRPC()
-	if err != nil {
-		return false, err
+	return callGateway[bool](tc, isReceiverAllowedMethod, tokenID, receiver)
+}
+
+// PauseGateway pauses the gateway: deposits and withdrawals revert until it is unpaused
+func (tc *TestTempoChain) PauseGateway() error {
+	return tc.runGatewayAdmin("gateway-pause")
+}
+
+func (tc *TestTempoChain) UnpauseGateway() error {
+	return tc.runGatewayAdmin("gateway-unpause")
+}
+
+func (tc *TestTempoChain) IsGatewayPaused() (bool, error) {
+	return callGateway[bool](tc, gatewayPausedMethod)
+}
+
+// SetMinAmounts sets the gateway minimums; every amount is in pathUSD units
+func (tc *TestTempoChain) SetMinAmounts(
+	minFee, minBridgingAmount, minTokenBridgingAmount, minOperationFee *big.Int,
+) error {
+	args := []string{
+		"--decimals", strconv.Itoa(tempofw.Decimals),
+		"--min-bridging-amount", minBridgingAmount.String(),
+		"--min-token-bridging-amount", minTokenBridgingAmount.String(),
+		"--min-operation-fee", minOperationFee.String(),
 	}
 
-	input, err := isReceiverAllowedMethod.Encode([]interface{}{tokenID, receiver})
+	if minFee != nil {
+		args = append(args, "--min-fee", minFee.String())
+	}
+
+	return tc.runGatewayAdmin("set-min-amounts", args...)
+}
+
+// MinFee is the gateway's minimal bridging fee in pathUSD units
+func (tc *TestTempoChain) MinFee() (*big.Int, error) {
+	return callGateway[*big.Int](tc, gatewayMinFeeMethod)
+}
+
+func (tc *TestTempoChain) runGatewayAdmin(command string, extraArgs ...string) error {
+	pk, err := tc.admin.MarshallPrivateKey()
 	if err != nil {
-		return false, err
+		return err
+	}
+
+	return RunCommand(ResolveApexBridgeBinary(), append([]string{
+		bridgeAdminCommand, command,
+		urlFlag, tc.jsonRPCAddr,
+		keyFlag, hex.EncodeToString(pk),
+		"--contract-addr", tc.gatewayAddr.String(),
+	}, extraArgs...), os.Stdout)
+}
+
+// callGateway calls a gateway view method that returns a single value
+func callGateway[T any](tc *TestTempoChain, method *abi.Method, args ...interface{}) (T, error) {
+	var zero T
+
+	rpc, err := tc.JSONRPC()
+	if err != nil {
+		return zero, err
+	}
+
+	input, err := method.Encode(args)
+	if err != nil {
+		return zero, err
 	}
 
 	gateway := tc.gatewayAddr
 
 	outHex, err := rpc.Call(&jsonrpc.CallMsg{To: &gateway, Data: input}, jsonrpc.LatestBlockNumber, nil)
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 
 	out, err := hex.DecodeString(strings.TrimPrefix(outHex, "0x"))
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 
-	decoded, err := isReceiverAllowedMethod.Decode(out)
+	decoded, err := method.Decode(out)
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 
-	allowed, ok := decoded["allowed"].(bool)
+	value, ok := decoded["0"].(T)
 	if !ok {
-		return false, fmt.Errorf("unexpected isReceiverAllowed output: %v", decoded)
+		return zero, fmt.Errorf("unexpected %s output: %v", method.Name, decoded)
 	}
 
-	return allowed, nil
+	return value, nil
 }
 
 // AdminKey is the key that deployed the gateway; it is funded with every local stablecoin
@@ -331,5 +377,9 @@ func (tc *TestTempoChain) RegisterGatewayToken(
 		EVMTokenInfo{ID: tokenID, Name: name, Symbol: symbol}), os.Stdout)
 }
 
-var isReceiverAllowedMethod = abi.MustNewMethod(
-	"function isReceiverAllowed(uint16 tokenId, address receiver) view returns (bool allowed)")
+var (
+	isReceiverAllowedMethod = abi.MustNewMethod(
+		"function isReceiverAllowed(uint16 tokenId, address receiver) view returns (bool)")
+	gatewayPausedMethod = abi.MustNewMethod("function paused() view returns (bool)")
+	gatewayMinFeeMethod = abi.MustNewMethod("function minFee() view returns (uint256)")
+)
