@@ -1,0 +1,51 @@
+# btcfw: Bitcoin regtest for the e2e framework
+
+`btcfw` is the Bitcoin analogue of `solanafw`. It starts a private `bitcoind -regtest` for one test
+and gives the test the tools to drive it. The node, the wallets and the RPC client come from
+`bitcoin-infrastructure/testutil/regtest`; the deposit builders and the provider come from
+`bitcoin-infrastructure/sendtx` and `bitcoin-infrastructure/provider`.
+
+| File | What it has |
+| --- | --- |
+| `test-bitcoin-utils.go` | `ResolveBitcoindBinary` (`BITCOIND_BINARY`, else `bitcoind` on `PATH`), `ResolveOrdBinary` (`ORD_BINARY`) |
+| `test-bitcoin-node.go` | `StartNode`: free RPC port, temp data dir, 101 blocks of coinbase maturity, background miner (`generatetoaddress` every `MineInterval`), manual `Mine`/`MineTo`, `Fund`, `Send`, `Stop` |
+| `test-bitcoin-mempool.go` | `FillMempool` adds high-fee transactions (it stops the miner first), `MempoolSize` |
+| `test-bitcoin-wallet.go` | `Wallet`: a user key with a key-path Taproot address and PSBT signing |
+| `test-bitcoin-addresses.go` | `DeriveBridgeScripts`: the bridging and the fee address from the validators' keys, as the batcher builds them |
+| `test-ord-server.go` | placeholder of the `ord` launcher; `Start` returns `ErrOrdNotSupported` |
+
+The chain itself (`ITestApexChain`) is `cardanofw.TestBitcoinChain`; `cardanofw.WithBitcoinConfig` and
+the other `WithBitcoin*` options switch it on. Bitcoin is off by default.
+
+## Run the Bitcoin e2e test locally
+
+You need Bitcoin Core (29 or newer), the `apex-bridge` binary built from `apex-bridge` branch
+`feat/btc-integration`, and everything the other Skyline tests need (Cardano node and Ogmios).
+
+```bash
+# apex-bridge from feat/btc-integration (not the one on PATH)
+git -C ../apex-bridge worktree add /tmp/apex-bridge-btc origin/feat/btc-integration
+(cd /tmp/apex-bridge-btc && go build -o /tmp/apex-bridge-btc/apex-bridge .)
+
+# contracts with the Bitcoin chain type (the submodule is pinned to feat/btc-integration)
+git submodule update --init apex-bridge-smartcontracts
+(cd apex-bridge-smartcontracts && npm ci && npx hardhat compile)
+
+go build -o artifacts/blade .
+EDGE_BINARY=$PWD/artifacts/blade BLADE_BINARY=$PWD/artifacts/blade \
+APEX_BRIDGE_BINARY=/tmp/apex-bridge-btc/apex-bridge \
+BITCOIND_BINARY=/path/to/bitcoin/bin/bitcoind \
+E2E_TESTS=true E2E_LOGS=true \
+  go test -v -timeout=1h ./e2e-polybft/e2e/ -run '^Test_SkylineBitcoin_Framework$'
+```
+
+`make test-e2e-skyline-bitcoin` runs every `SkylineBitcoin_` test.
+
+## Validator components and Bitcoin
+
+Until AD-1278 wires the Bitcoin oracle, batcher and relayer into the validator components, Bitcoin
+stays out of their config. `cardanofw.WithBitcoinInValidatorComponents(true)` is the one switch that
+puts it in: the chain config (`generate-configs bitcoin-chain`), the BTC and wBTC directions and
+tokens, wBTC on the other chains and the funding of the fee and relayer addresses. The number of
+confirmations the oracle waits for is `cardanofw.WithBitcoinConfirmationBlockCount` (2 by default
+here, 6 in production).
