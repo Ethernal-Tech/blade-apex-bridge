@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -49,6 +50,37 @@ const (
 var ErrBitcoinNotSupportedUntilValidatorComponents = errors.New(
 	"not supported until AD-1278: the validator components cannot bridge Bitcoin yet " +
 		"(enable with WithBitcoinInValidatorComponents)")
+
+// errBitcoinNodeNotRunning is returned by what needs the regtest node before RunChain started it.
+var errBitcoinNodeNotRunning = errors.New(
+	"the bitcoin regtest node is not running: RunChain failed or did not run, see its error above")
+
+// weiPerSat is 10^10: one satoshi in wei.
+var weiPerSat = big.NewInt(10_000_000_000)
+
+// weiToSatExact converts an amount in wei to satoshis. Unlike WeiToSat it does not round: it
+// rejects nil, negative, and amounts that are not a multiple of 10^10 wei or do not fit a uint64,
+// because a silent round-down would send another amount than the test asked for.
+func weiToSatExact(wei *big.Int) (uint64, error) {
+	if wei == nil {
+		return 0, errors.New("amount is nil")
+	}
+
+	if wei.Sign() < 0 {
+		return 0, fmt.Errorf("amount %s is negative", wei)
+	}
+
+	sat, rem := new(big.Int).QuoRem(wei, weiPerSat, new(big.Int))
+	if rem.Sign() != 0 {
+		return 0, fmt.Errorf("amount %s wei is not a whole number of satoshis (a multiple of 10^10 wei)", wei)
+	}
+
+	if !sat.IsUint64() || sat.Uint64() > math.MaxInt64 {
+		return 0, fmt.Errorf("amount %s wei is too large for bitcoin", wei)
+	}
+
+	return sat.Uint64(), nil
+}
 
 // TestBitcoinChainConfig configures the local Bitcoin regtest chain of the e2e system.
 //
@@ -107,6 +139,13 @@ type TestBitcoinChainConfig struct {
 
 // NewBitcoinChainConfig returns the default configuration of the Bitcoin regtest chain.
 func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
+	// a treasury key is generated only for the chain that runs; NewTestBitcoinChain reports a
+	// failure to generate it
+	treasury := ""
+	if enabled {
+		treasury, _ = newBitcoinTreasuryAddress(btccommon.NetworkRegtest)
+	}
+
 	return &TestBitcoinChainConfig{
 		ChainID:                ChainIDBitcoin,
 		IsEnabled:              enabled,
@@ -123,7 +162,7 @@ func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
 		MinOperationFee:        big.NewInt(0),
 		FeeAddrBridging:        SatToWei(big.NewInt(10_000)),
 		CurrencyID:             BTCTokenID,
-		TreasuryAddress:        newBitcoinTreasuryAddress(btccommon.NetworkRegtest),
+		TreasuryAddress:        treasury,
 		MaxFeeRateSatPerKvB:    defaultBitcoinMaxFeeRateKvB,
 		MaxBoostFeeSats:        defaultBitcoinMaxBoostFeeSats,
 		DepositFeeRate:         defaultBitcoinFeeRateSatPerVB,
@@ -132,13 +171,13 @@ func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
 
 // newBitcoinTreasuryAddress returns a valid address of the network whose key nobody keeps: the
 // treasury only has to be a valid address for generate-configs.
-func newBitcoinTreasuryAddress(network btccommon.Network) string {
+func newBitcoinTreasuryAddress(network btccommon.Network) (string, error) {
 	treasury, err := btcfw.NewWallet(network)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("treasury address: %w", err)
 	}
 
-	return treasury.Address()
+	return treasury.Address(), nil
 }
 
 // TestBitcoinChain is a Bitcoin regtest chain next to the Skyline system.
@@ -165,6 +204,22 @@ var _ ITestApexChain = (*TestBitcoinChain)(nil)
 func NewTestBitcoinChain(config *TestBitcoinChainConfig) (ITestApexChain, error) {
 	if config == nil || !config.IsEnabled {
 		return NewTestApexChainDummy(nil), nil
+	}
+
+	// the framework signs with BIP86 keys it generates and funds them from a regtest node, so it
+	// refuses any other network instead of building mainnet or testnet addresses
+	if config.Network != btccommon.NetworkRegtest {
+		return nil, fmt.Errorf("bitcoin network %q is not supported: the e2e framework runs regtest only",
+			config.Network)
+	}
+
+	if config.TreasuryAddress == "" {
+		treasury, err := newBitcoinTreasuryAddress(config.Network)
+		if err != nil {
+			return nil, err
+		}
+
+		config.TreasuryAddress = treasury
 	}
 
 	admin, err := btcfw.NewWallet(config.Network)
@@ -373,6 +428,10 @@ func (bc *TestBitcoinChain) CreateAddresses(_ *crypto.ECDSAKey, bridgeURL, chain
 // FundWallets funds the premine addresses of the users and the admin on regtest. When Bitcoin is
 // in the validator components it also funds the fee address and the relayer address.
 func (bc *TestBitcoinChain) FundWallets(ctx context.Context) error {
+	if bc.node == nil {
+		return errBitcoinNodeNotRunning
+	}
+
 	fund := func(addr string, sats int64) error {
 		if addr == "" || sats <= 0 {
 			return nil
@@ -428,6 +487,20 @@ func (bc *TestBitcoinChain) GenerateChainConfigs(_ int, validator *TestApexValid
 		return nil
 	}
 
+	if bc.node == nil {
+		return errBitcoinNodeNotRunning
+	}
+
+	minBridgingFee, err := weiToSatExact(bc.config.MinBridgingFee)
+	if err != nil {
+		return fmt.Errorf("min bridging fee: %w", err)
+	}
+
+	feeAddrBridging, err := weiToSatExact(bc.config.FeeAddrBridging)
+	if err != nil {
+		return fmt.Errorf("fee address bridging amount: %w", err)
+	}
+
 	dbsPath := filepath.Join(validator.dataDirPath, BridgingDBsDir)
 
 	args := []string{
@@ -440,8 +513,8 @@ func (bc *TestBitcoinChain) GenerateChainConfigs(_ int, validator *TestApexValid
 		"--btc-confirmations", strconv.FormatUint(uint64(bc.config.ConfirmationBlockCount), 10),
 		"--btc-max-fee-rate", strconv.FormatInt(bc.config.MaxFeeRateSatPerKvB, 10),
 		"--btc-max-boost-fee-sats", strconv.FormatInt(bc.config.MaxBoostFeeSats, 10),
-		"--btc-min-fee-for-bridging", WeiToSat(bc.config.MinBridgingFee).String(),
-		"--btc-fee-addr-bridging-amount", WeiToSat(bc.config.FeeAddrBridging).String(),
+		"--btc-min-fee-for-bridging", strconv.FormatUint(minBridgingFee, 10),
+		"--btc-fee-addr-bridging-amount", strconv.FormatUint(feeAddrBridging, 10),
 		treasuryAddressFlag, bc.config.TreasuryAddress,
 		outputDirFlag, validator.GetBridgingConfigsDir(),
 		outputValidatorComponentsFileNameFlag, ValidatorComponentsConfigFileName,
@@ -456,6 +529,10 @@ func (bc *TestBitcoinChain) GenerateChainConfigs(_ int, validator *TestApexValid
 // PopulateApexSystem copies the chain info into the system.
 func (bc *TestBitcoinChain) PopulateApexSystem(t *testing.T, apexSystem *ApexSystem) error {
 	t.Helper()
+
+	if bc.node == nil {
+		return errBitcoinNodeNotRunning
+	}
 
 	apexSystem.BitcoinInfo.RelayerAddress = bc.relayerAddr
 	apexSystem.BitcoinInfo.JSONRPCAddr = bc.node.RPCURL()
@@ -482,17 +559,27 @@ func (bc *TestBitcoinChain) ChainID() string {
 
 // GetAddressBalance returns the BTC balance of the address in wei, under the currency key.
 func (bc *TestBitcoinChain) GetAddressBalance(ctx context.Context, addr string) (map[string]*big.Int, error) {
+	if bc.node == nil {
+		return nil, errBitcoinNodeNotRunning
+	}
+
 	utxos, err := bc.node.Provider().GetUtxos(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
 
+	return bitcoinBalance(utxos), nil
+}
+
+// bitcoinBalance sums the values of the UTXOs (in satoshis) and returns the total in wei under the
+// currency key, the way the other chains report their currency.
+func bitcoinBalance(utxos []btcprovider.Utxo) map[string]*big.Int {
 	total := new(big.Int)
 	for _, u := range utxos {
 		total.Add(total, big.NewInt(u.Value))
 	}
 
-	return map[string]*big.Int{carwallet.AdaTokenName: SatToWei(total)}, nil
+	return map[string]*big.Int{carwallet.AdaTokenName: SatToWei(total)}
 }
 
 // GetAddressBalanceWithTokenName is not supported: BTC is the only token on Bitcoin.
@@ -502,39 +589,78 @@ func (bc *TestBitcoinChain) GetAddressBalanceWithTokenName(
 	return nil, fmt.Errorf("bitcoin has no token %q, BTC is the only token", tokenName)
 }
 
-// BridgingRequest sends a deposit with a SKY note from the sender to the bridging address and
-// returns the txid. The deposit has one receiver. It is built with the bitcoin-infrastructure
-// sendtx library and broadcast through the node; mining it is left to the miner or the test.
-func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (string, error) {
-	if bc.bridgeAddr == "" {
-		return "", errors.New("bitcoin bridging address is not derived yet")
-	}
+// bitcoinDeposit is a bridging request translated to what the sendtx library takes: satoshis and
+// an encoded receiver.
+type bitcoinDeposit struct {
+	DstChainID   uint8
+	Receiver     btcsendtx.Receiver
+	Amount       uint64
+	BridgingFee  uint64
+	OperationFee uint64
+}
 
+// newBitcoinDeposit maps the bridging request to a deposit. The deposit has exactly one receiver.
+// The amount and the bridging fee are required; an unset operation fee means none (0), while a set
+// one must be a whole number of satoshis.
+func newBitcoinDeposit(params BridgingRequestParams) (bitcoinDeposit, error) {
 	if len(params.Receivers) != 1 {
-		return "", errors.New("a bitcoin deposit has exactly one receiver")
+		return bitcoinDeposit{}, errors.New("a bitcoin deposit has exactly one receiver")
 	}
 
-	sender, err := btcfw.NewWalletFromHex(params.PrivateKey, bc.config.Network)
-	if err != nil {
-		return "", err
-	}
-
+	// there is exactly one entry, checked above
 	var (
 		receiverAddr string
 		amount       ReceiverAmount
 	)
 
 	for receiverAddr, amount = range params.Receivers {
+		break
 	}
 
 	receiver, err := bitcoinNoteReceiver(params.DestChainID, receiverAddr)
 	if err != nil {
+		return bitcoinDeposit{}, err
+	}
+
+	deposit := bitcoinDeposit{DstChainID: ChainIDToInt(params.DestChainID), Receiver: receiver}
+
+	if deposit.Amount, err = weiToSatExact(amount.Amount); err != nil {
+		return bitcoinDeposit{}, fmt.Errorf("amount: %w", err)
+	}
+
+	if deposit.BridgingFee, err = weiToSatExact(params.FeeAmount); err != nil {
+		return bitcoinDeposit{}, fmt.Errorf("bridging fee: %w", err)
+	}
+
+	if params.OperationFee != nil {
+		if deposit.OperationFee, err = weiToSatExact(params.OperationFee); err != nil {
+			return bitcoinDeposit{}, fmt.Errorf("operation fee: %w", err)
+		}
+	}
+
+	return deposit, nil
+}
+
+// BridgingRequest sends a deposit with a SKY note from the sender to the bridging address and
+// returns the txid. The deposit has one receiver. It is built with the bitcoin-infrastructure
+// sendtx library and broadcast through the node; mining it is left to the miner or the test.
+func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (string, error) {
+	if bc.node == nil {
+		return "", errBitcoinNodeNotRunning
+	}
+
+	if bc.bridgeAddr == "" {
+		return "", errors.New("bitcoin bridging address is not derived yet")
+	}
+
+	deposit, err := newBitcoinDeposit(params)
+	if err != nil {
 		return "", err
 	}
 
-	operationFee := uint64(0)
-	if params.OperationFee != nil {
-		operationFee = WeiToSat(params.OperationFee).Uint64()
+	sender, err := btcfw.NewWalletFromHex(params.PrivateKey, bc.config.Network)
+	if err != nil {
+		return "", err
 	}
 
 	ctx := params.Ctx
@@ -547,11 +673,11 @@ func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (strin
 		SenderAddr:       sender.Address(),
 		SenderTaprootKey: sender.InternalKey(),
 		BridgeAddr:       bc.bridgeAddr,
-		DstChainID:       ChainIDToInt(params.DestChainID),
-		Receiver:         receiver,
-		Amount:           WeiToSat(amount.Amount).Uint64(),
-		BridgingFee:      WeiToSat(params.FeeAmount).Uint64(),
-		OperationFee:     operationFee,
+		DstChainID:       deposit.DstChainID,
+		Receiver:         deposit.Receiver,
+		Amount:           deposit.Amount,
+		BridgingFee:      deposit.BridgingFee,
+		OperationFee:     deposit.OperationFee,
 		FeeRate:          btcprovider.FeeRate(bc.config.DepositFeeRate),
 	})
 	if err != nil {
@@ -600,19 +726,48 @@ func bitcoinNoteReceiver(dstChain ChainID, addr string) (btcsendtx.Receiver, err
 	}
 }
 
+// bitcoinPayees converts the receivers of a plain transfer (amounts in wei) to sendtx receivers
+// (satoshis). Bitcoin has no native tokens, so a receiver with tokens is an error.
+func bitcoinPayees(receivers []GenericTxReceiver) ([]btcsendtx.SendReceiver, error) {
+	if len(receivers) == 0 {
+		return nil, errors.New("no receivers")
+	}
+
+	payees := make([]btcsendtx.SendReceiver, 0, len(receivers))
+
+	for i, r := range receivers {
+		if len(r.NativeTokens) > 0 {
+			return nil, fmt.Errorf("receiver %d: bitcoin has no native tokens", i)
+		}
+
+		sats, err := weiToSatExact(r.Amount)
+		if err != nil {
+			return nil, fmt.Errorf("receiver %d: %w", i, err)
+		}
+
+		payees = append(payees, btcsendtx.SendReceiver{Addr: r.Addr, Amount: sats})
+	}
+
+	return payees, nil
+}
+
 // SendTx sends a plain transfer from the key's address to the receivers. The metadata, when it is
 // not empty, goes into an OP_RETURN output. The amounts are in wei.
 func (bc *TestBitcoinChain) SendTx(
 	ctx context.Context, privateKey string, metadata []byte, receivers []GenericTxReceiver, _ uint64,
 ) (string, error) {
-	sender, err := btcfw.NewWalletFromHex(privateKey, bc.config.Network)
+	if bc.node == nil {
+		return "", errBitcoinNodeNotRunning
+	}
+
+	payees, err := bitcoinPayees(receivers)
 	if err != nil {
 		return "", err
 	}
 
-	payees := make([]btcsendtx.SendReceiver, 0, len(receivers))
-	for _, r := range receivers {
-		payees = append(payees, btcsendtx.SendReceiver{Addr: r.Addr, Amount: WeiToSat(r.Amount).Uint64()})
+	sender, err := btcfw.NewWalletFromHex(privateKey, bc.config.Network)
+	if err != nil {
+		return "", err
 	}
 
 	tx, err := btcsendtx.CreateSendTx(ctx, bc.node.Provider(), btcsendtx.SendTxDto{

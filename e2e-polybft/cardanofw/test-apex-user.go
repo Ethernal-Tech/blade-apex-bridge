@@ -454,7 +454,7 @@ func NewExistingTestApexUser(
 	}
 
 	return &TestApexUser{
-		HasBitcoinWallet:  wallets.Bitcoin != nil,
+		HasBitcoinWallet:  wallets.Bitcoin != nil && networks.IsBitcoinEnabled,
 		BitcoinWallet:     wallets.Bitcoin,
 		BitcoinAddress:    bitcoinUserAddress,
 		PrimeWallet:       wallets.Prime,

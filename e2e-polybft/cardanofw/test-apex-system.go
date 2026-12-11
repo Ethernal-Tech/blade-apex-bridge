@@ -2663,6 +2663,11 @@ func (a *ApexSystem) GetChainDirectionsAndTokens(chain ChainID) (map[ChainID][]D
 
 func (a *ApexSystem) GetChainCurrencyID(chain ChainID) (uint16, error) {
 	if chain == ChainIDBitcoin {
+		// BTC is the currency of the Bitcoin chain, but only once its tokens are configured
+		if _, ok := a.BitcoinInfo.Tokens[BTCTokenID]; !ok {
+			return 0, fmt.Errorf("tokens not defined for chain %s", chain)
+		}
+
 		return BTCTokenID, nil
 	}
 
@@ -3106,6 +3111,10 @@ func (a *ApexSystem) addBitcoinDirections() {
 		info := a.cardanoInfoPtr(chain)
 		if info.DestChain == nil {
 			info.DestChain = map[ChainID][]Direction{}
+		}
+
+		if info.Tokens == nil {
+			info.Tokens = map[uint16]Token{}
 		}
 
 		info.DestChain[ChainIDBitcoin] = append(info.DestChain[ChainIDBitcoin], chainToBitcoin)

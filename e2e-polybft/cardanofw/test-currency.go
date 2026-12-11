@@ -115,35 +115,6 @@ func WeiToSat(wei *big.Int) *big.Int {
 	return sat.Div(sat, base.Exp(base, big.NewInt(WeiDecimals-SatoshiDecimals), nil))
 }
 
-// BtcToSat converts BTC (human unit) to satoshis: 1 BTC = 10^8 sat.
-func BtcToSat(btc *big.Int) *big.Int {
-	out := new(big.Int).Set(btc)
-	base := big.NewInt(10)
-
-	return out.Mul(out, base.Exp(base, big.NewInt(SatoshiDecimals), nil))
-}
-
-// SatToBtc converts satoshis to whole BTC, rounding down.
-func SatToBtc(sat *big.Int) *big.Int {
-	out := new(big.Int).Set(sat)
-	base := big.NewInt(10)
-
-	return out.Div(out, base.Exp(base, big.NewInt(SatoshiDecimals), nil))
-}
-
-// BtcToWei converts whole BTC to wei: 1 BTC = 10^18 wei.
-func BtcToWei(btc *big.Int) *big.Int {
-	return ApexToWei(btc)
-}
-
-// WeiToBtc converts wei to whole BTC, rounding down.
-func WeiToBtc(wei *big.Int) *big.Int {
-	out := new(big.Int).Set(wei)
-	base := big.NewInt(10)
-
-	return out.Div(out, base.Exp(base, big.NewInt(WeiDecimals), nil))
-}
-
 // WBTCDecimals returns the decimals of wBTC on a chain: Cardano chains count in dfm (6),
 // Solana in lamports (9) and EVM chains in wei (18). Bitcoin itself has 8 (satoshis).
 func WBTCDecimals(chainID string) uint8 {
@@ -157,20 +128,6 @@ func WBTCDecimals(chainID string) uint8 {
 	default:
 		return WeiDecimals
 	}
-}
-
-// WeiToWBTCAmount converts a wei amount to the units of wBTC (or BTC) on the chain, see WBTCDecimals.
-func WeiToWBTCAmount(chainID string, wei *big.Int) *big.Int {
-	divisor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(WeiDecimals-WBTCDecimals(chainID))), nil)
-
-	return new(big.Int).Div(wei, divisor)
-}
-
-// WBTCAmountToWei converts an amount in the units of wBTC (or BTC) on the chain to wei.
-func WBTCAmountToWei(chainID string, amount *big.Int) *big.Int {
-	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(WeiDecimals-WBTCDecimals(chainID))), nil)
-
-	return new(big.Int).Mul(amount, multiplier)
 }
 
 func WeiToDfm(wei *big.Int) *big.Int {

@@ -27,7 +27,7 @@ type ApexPrivateKeys struct {
 	ScrollPrivateKey                string `json:"scrollPK"`
 	UnichainPrivateKey              string `json:"unichainPK"`
 	SolanaPrivateKey                string `json:"solanaPK"`
-	// BitcoinPrivateKey is the hex of a 32 byte secp256k1 key. Regtest and testnet only.
+	// BitcoinPrivateKey is the hex of a 32 byte secp256k1 key. Regtest only: the framework builds regtest addresses.
 	BitcoinPrivateKey string `json:"bitcoinPK"`
 }
 

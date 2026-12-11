@@ -30,7 +30,6 @@ const (
 
 	ChainTypeCardanoStr = "cardano"
 	ChainTypeEVMStr     = "evm"
-	ChainTypeBitcoinStr = "bitcoin"
 
 	RunRelayerOnValidatorID = 1
 
@@ -321,15 +320,34 @@ func WithSolanaConfig(config *TestSolanaChainConfig) ApexSystemOptions {
 	}
 }
 
+// WithBitcoinConfig replaces the whole Bitcoin chain config. It overwrites what the other
+// WithBitcoin* options set, so pass it first: the options run in the order given.
 func WithBitcoinConfig(config *TestBitcoinChainConfig) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
 		h.BitcoinConfig = config
 	}
 }
 
+// bitcoinConfigOf returns the Bitcoin config of h, creating the default (disabled) one when it is
+// nil, so that the WithBitcoin* options do not panic on a config built without it.
+func bitcoinConfigOf(h *ApexSystemConfig) *TestBitcoinChainConfig {
+	if h.BitcoinConfig == nil {
+		h.BitcoinConfig = NewBitcoinChainConfig(false)
+	}
+
+	return h.BitcoinConfig
+}
+
+// WithBitcoinEnabled switches the Bitcoin regtest chain on or off. The other WithBitcoin* options
+// change the config it enables; do not pass them before WithBitcoinConfig, which replaces it.
 func WithBitcoinEnabled(enabled bool) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
-		h.BitcoinConfig.IsEnabled = enabled
+		cfg := bitcoinConfigOf(h)
+		cfg.IsEnabled = enabled
+
+		if enabled && cfg.TreasuryAddress == "" {
+			cfg.TreasuryAddress, _ = newBitcoinTreasuryAddress(cfg.Network)
+		}
 	}
 }
 
@@ -337,7 +355,7 @@ func WithBitcoinEnabled(enabled bool) ApexSystemOptions {
 // off and the test mines every block itself.
 func WithBitcoinMineInterval(interval time.Duration) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
-		h.BitcoinConfig.MineInterval = interval
+		bitcoinConfigOf(h).MineInterval = interval
 	}
 }
 
@@ -345,7 +363,7 @@ func WithBitcoinMineInterval(interval time.Duration) ApexSystemOptions {
 // Bitcoin chain (6 by default; lower it, for example to 2, to speed tests up).
 func WithBitcoinConfirmationBlockCount(count uint) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
-		h.BitcoinConfig.ConfirmationBlockCount = count
+		bitcoinConfigOf(h).ConfirmationBlockCount = count
 	}
 }
 
@@ -355,7 +373,7 @@ func WithBitcoinConfirmationBlockCount(count uint) ApexSystemOptions {
 // AD-1278, see TestBitcoinChainConfig.InValidatorComponents.
 func WithBitcoinInValidatorComponents(enabled bool) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
-		h.BitcoinConfig.InValidatorComponents = enabled
+		bitcoinConfigOf(h).InValidatorComponents = enabled
 	}
 }
 
@@ -624,6 +642,10 @@ func IsCardanoTypeChain(chainID ChainID) bool {
 // addWrappedBitcoin makes wBTC mintable on the other enabled chains. It does something only when
 // Bitcoin is in the validator components (AD-1278); otherwise no chain mints wBTC and the other
 // chains stay as they are.
+//
+// With the switch on it also sets CustodialAddressGeneration and FundRelayerAmount on every
+// enabled Cardano chain, because minting wBTC on a Cardano chain needs a custodial address and a
+// funded relayer there. These two settings overwrite what the test configured on those chains.
 func (asc *ApexSystemConfig) addWrappedBitcoin() {
 	if asc.BitcoinConfig == nil || !asc.BitcoinConfig.IsEnabled || !asc.BitcoinConfig.InValidatorComponents {
 		return
