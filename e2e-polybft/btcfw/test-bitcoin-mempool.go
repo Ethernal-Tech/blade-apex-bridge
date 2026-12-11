@@ -30,6 +30,13 @@ func (n *Node) FillMempool(ctx context.Context, count int, feeRate float64) ([]s
 
 	n.StopMiner()
 
+	// check the balance once, so that the loop does not mine blocks half-way through
+	const feeMarginSats = 100_000
+
+	if err := n.ensureSpendable(ctx, int64(count)*(FillMempoolAmountSats+feeMarginSats)); err != nil {
+		return nil, err
+	}
+
 	txids := make([]string, 0, count)
 
 	for i := range count {

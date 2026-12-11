@@ -41,6 +41,8 @@ E2E_TESTS=true E2E_LOGS=true \
 
 `make test-e2e-skyline-bitcoin` runs every `SkylineBitcoin_` test.
 
+The bitcoind RPC password is random for each run, and the node is regtest-only and listens on the loopback interface only. The library passes it with `-rpcpassword`, so it shows on the bitcoind command line. `e2e-bridge-data-tmp-*` holds the node credentials while Bitcoin is switched on, so do not upload it as a CI artifact.
+
 ## Validator components and Bitcoin
 
 Until AD-1278 wires the Bitcoin oracle, batcher and relayer into the validator components, Bitcoin

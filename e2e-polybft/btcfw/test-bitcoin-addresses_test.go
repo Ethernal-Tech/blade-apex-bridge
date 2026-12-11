@@ -123,3 +123,55 @@ func TestWallet(t *testing.T) {
 	_, err = NewWalletFromHex("00", common.NetworkRegtest)
 	require.Error(t, err)
 }
+
+// TestDeriveBridgeScriptsGolden pins the derivation to fixed keys and addresses. The vector MUST
+// match apex-bridge's bitcoin.DeriveBridgeScripts (branch AD-1273/bitcoin-batcher): the expected
+// values were computed with it from the same keys. If the two derivations drift apart, the
+// framework would fund and deposit to addresses the validators do not control.
+//
+// The payment keys are the x-only public keys of the private keys 1..4 and the fee keys those of
+// 101..104.
+func TestDeriveBridgeScriptsGolden(t *testing.T) {
+	t.Parallel()
+
+	paymentKeys := []string{
+		"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+		"c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+		"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+		"e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+	}
+	feeKeys := []string{
+		"311091dd9860e8e20ee13473c1155f5f69635e394704eaa74009452246cfa9b3",
+		"3049f7ffc71d744bd9bed6f42dc6a28974e3a1b9d30671f800e5d46389103c7e",
+		"34c1fd04d301be89b31c0442d3e6ac24883928b45a9340781867d4232ec2dbdf",
+		"1880c9ad32fbb07e1fb52a688d9d6fe6db0df90ecd4c9483203f636ee00926dc",
+	}
+
+	const (
+		wantBridge = "bcrt1p3hpfcudfen6ysnrzm7vhjyjulauvgmnfk94xnd9r4s2patknrszq35j3aw"
+		wantFee    = "bcrt1pvf2j36eet535dde6k5t4at5vx8fel5sw6nw9cpkg6975quujtxfqv2t6v9"
+		wantK      = 3
+	)
+
+	keys := make([]ValidatorKeys, len(paymentKeys))
+
+	for i := range keys {
+		payment, err := wallet.ParseXOnlyPubKeyHex(paymentKeys[i])
+		require.NoError(t, err)
+
+		fee, err := wallet.ParseXOnlyPubKeyHex(feeKeys[i])
+		require.NoError(t, err)
+
+		keys[i] = ValidatorKeys{Payment: payment, Fee: fee}
+	}
+
+	scripts, err := DeriveBridgeScripts(keys)
+	require.NoError(t, err)
+
+	bridge, fee, err := scripts.Addresses(common.NetworkRegtest)
+	require.NoError(t, err)
+	require.Equal(t, wantBridge, bridge)
+	require.Equal(t, wantFee, fee)
+	require.EqualValues(t, wantK, scripts.Bridge.K())
+	require.EqualValues(t, wantK, scripts.Fee.K())
+}

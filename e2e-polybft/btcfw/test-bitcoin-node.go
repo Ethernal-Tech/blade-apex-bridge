@@ -22,9 +22,9 @@ const (
 	// DefaultMineInterval is how often the background miner mines one block.
 	DefaultMineInterval = 2 * time.Second
 
-	// DefaultConfirmationBlockCount is the number of confirmations the oracle waits for on mainnet
-	// and testnet. Local tests lower it for speed.
-	DefaultConfirmationBlockCount = 6
+	// MinBitcoindVersion is the oldest bitcoind the tests support, as the getnetworkinfo "version"
+	// number (Bitcoin Core 29.0 is 290000): the deposits and batches use TRUC transactions.
+	MinBitcoindVersion = 290000
 
 	rpcTimeout = 60 * time.Second
 
@@ -34,8 +34,6 @@ const (
 	providerRetryWait  = 250 * time.Millisecond
 
 	maxConfirmBlocks = 10
-
-	satsPerBTC = 100_000_000
 )
 
 // NodeConfig configures a regtest bitcoind started by StartNode.
@@ -84,8 +82,9 @@ func StartNode(t *testing.T, cfg NodeConfig) (*Node, error) {
 		Network: btccommon.NetworkRegtest,
 		URL:     rn.RPCURL,
 		User:    rn.RPCUser,
-		// the password is random per node and lives only in the process memory and in the
-		// validators' temporary config files
+		// The password is random for each run and the node is regtest-only and listens on the
+		// loopback interface only. The library passes it to bitcoind with -rpcpassword, so it is
+		// visible on the bitcoind command line; that is acceptable for such a node.
 		Password: rn.RPCPassword,
 		Retry:    provider.RetryConfig{RetryCount: providerRetryCount, RetryWait: providerRetryWait},
 	})
@@ -103,6 +102,18 @@ func StartNode(t *testing.T, cfg NodeConfig) (*Node, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
+
+	var info struct {
+		Version int `json:"version"`
+	}
+
+	if err := n.Call(ctx, "getnetworkinfo", &info); err != nil {
+		return nil, fmt.Errorf("getnetworkinfo: %w", err)
+	}
+
+	if err := checkBitcoindVersion(info.Version); err != nil {
+		return nil, err
+	}
 
 	if err := n.funder.Call(ctx, "getnewaddress", &n.minerAddr, "", "bech32m"); err != nil {
 		return nil, fmt.Errorf("miner address: %w", err)
@@ -205,25 +216,47 @@ func (n *Node) StartMiner(interval time.Duration) {
 	go func() {
 		defer close(done)
 
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		runMiner(ctx, interval, func(callCtx context.Context) error {
+			_, err := n.MineTo(callCtx, n.minerAddr, 1)
 
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				callCtx, callCancel := context.WithTimeout(ctx, rpcTimeout)
-				_, err := n.MineTo(callCtx, n.minerAddr, 1)
+			return err
+		})
+	}()
+}
 
-				callCancel()
+// runMiner calls mine every interval until ctx is cancelled. Each call gets its own timeout and
+// does not see the cancellation of ctx, which is checked only between ticks: a block that is being
+// mined is finished, so when runMiner returns no call is in flight and the height stays put.
+func runMiner(ctx context.Context, interval time.Duration, mine func(context.Context) error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 
-				if err != nil && ctx.Err() == nil {
-					fmt.Printf("bitcoin miner: %v\n", err)
-				}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			callCtx, callCancel := context.WithTimeout(context.Background(), rpcTimeout)
+			err := mine(callCtx)
+
+			callCancel()
+
+			if err != nil && ctx.Err() == nil {
+				fmt.Printf("bitcoin miner: %v\n", err)
 			}
 		}
-	}()
+	}
+}
+
+// checkBitcoindVersion fails with a clear message when bitcoind is older than MinBitcoindVersion.
+func checkBitcoindVersion(version int) error {
+	if version < MinBitcoindVersion {
+		return fmt.Errorf("bitcoind version %d is too old, the e2e tests need Bitcoin Core %d.%d or newer "+
+			"(set %s to a newer bitcoind)",
+			version, MinBitcoindVersion/10000, MinBitcoindVersion/100%100, EnvBitcoindBinary)
+	}
+
+	return nil
 }
 
 // StopMiner stops the background miner and waits for it to finish. It is safe to call when no

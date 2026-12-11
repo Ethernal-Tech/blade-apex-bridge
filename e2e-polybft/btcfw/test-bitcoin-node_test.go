@@ -2,6 +2,7 @@ package btcfw
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,4 +93,101 @@ func TestNodeFundDepositMine(t *testing.T) {
 
 	require.NoError(t, node.Stop())
 	require.NoError(t, node.Stop()) // idempotent
+}
+
+func TestCheckBitcoindVersion(t *testing.T) {
+	t.Parallel()
+
+	require.NoError(t, checkBitcoindVersion(MinBitcoindVersion))
+	require.NoError(t, checkBitcoindVersion(MinBitcoindVersion+10000))
+
+	err := checkBitcoindVersion(MinBitcoindVersion - 1)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "too old")
+	require.Contains(t, err.Error(), EnvBitcoindBinary)
+}
+
+// TestRunMinerStopWaitsForInFlightCall checks that when runMiner returns no mining call is in
+// flight and none starts afterwards, and that a call that is running when the context is cancelled
+// is not cancelled with it.
+func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
+	t.Parallel()
+
+	var (
+		calls      atomic.Int64
+		finished   atomic.Int64
+		cancelSeen atomic.Bool
+		started    = make(chan struct{}, 1)
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		runMiner(ctx, 5*time.Millisecond, func(callCtx context.Context) error {
+			calls.Add(1)
+
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+
+			time.Sleep(60 * time.Millisecond) // a slow generatetoaddress
+
+			if callCtx.Err() != nil {
+				cancelSeen.Store(true)
+			}
+
+			finished.Add(1)
+
+			return nil
+		})
+	}()
+
+	<-started
+	cancel() // stop while the first call is in flight
+	<-done
+
+	require.False(t, cancelSeen.Load(), "the in-flight call must not see the cancellation")
+	require.Equal(t, calls.Load(), finished.Load(), "no call is left in flight")
+
+	atStop := calls.Load()
+
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, atStop, calls.Load(), "no call starts after the miner stopped")
+}
+
+// TestStopMinerKeepsHeightStable stops the real miner and checks that the height stays the same
+// over several intervals.
+func TestStopMinerKeepsHeightStable(t *testing.T) {
+	skipWithoutBitcoind(t)
+
+	const interval = 100 * time.Millisecond
+
+	ctx := context.Background()
+
+	node, err := StartNode(t, NodeConfig{MineInterval: interval})
+	require.NoError(t, err)
+
+	start, err := node.BlockCount(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		h, err := node.BlockCount(ctx)
+
+		return err == nil && h > start
+	}, 30*time.Second, interval/2)
+
+	node.StopMiner()
+	require.False(t, node.MinerRunning())
+
+	stopped, err := node.BlockCount(ctx)
+	require.NoError(t, err)
+
+	time.Sleep(6 * interval)
+
+	after, err := node.BlockCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, stopped, after)
 }
