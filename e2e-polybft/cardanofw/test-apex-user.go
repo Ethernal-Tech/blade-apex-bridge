@@ -28,8 +28,6 @@ type ApexNetworkTypes struct {
 	IsUnichainEnabled bool
 	IsSolanaEnabled   bool
 	IsBitcoinEnabled  bool
-	// BitcoinNetwork is the network of the user's Bitcoin address, regtest when empty.
-	BitcoinNetwork btccommon.Network
 }
 
 type ApexNetworkTypesParams struct {
@@ -70,14 +68,8 @@ func NewApexNetworkTypes(p ApexNetworkTypesParams) *ApexNetworkTypes {
 		solanaIsEnabled = p.SolanaConfig.IsEnabled
 	}
 
-	bitcoinNetwork := btccommon.NetworkRegtest
-	if p.BitcoinConfig != nil && p.BitcoinConfig.Network != "" {
-		bitcoinNetwork = p.BitcoinConfig.Network
-	}
-
 	return &ApexNetworkTypes{
 		IsBitcoinEnabled:  p.BitcoinConfig != nil && p.BitcoinConfig.IsEnabled,
-		BitcoinNetwork:    bitcoinNetwork,
 		Prime:             p.PrimeConfig.NetworkType,
 		Vector:            vectorNetworkType,
 		IsVectorEnabled:   vectorIsEnabled,
@@ -331,7 +323,7 @@ func NewTestApexUser(
 	)
 
 	if networks.IsBitcoinEnabled {
-		bitcoinWallet, err = btcfw.NewWallet(bitcoinNetworkOrDefault(networks))
+		bitcoinWallet, err = btcfw.NewWallet(btccommon.NetworkRegtest)
 		if err != nil {
 			return nil, err
 		}
@@ -753,12 +745,4 @@ func (u *TestApexUser) HasWallet(chain ChainID) bool {
 		ChainIDSolana:   u.HasSolanaWallet,
 		ChainIDBitcoin:  u.HasBitcoinWallet,
 	}[chain]
-}
-
-func bitcoinNetworkOrDefault(networks *ApexNetworkTypes) btccommon.Network {
-	if networks.BitcoinNetwork == "" {
-		return btccommon.NetworkRegtest
-	}
-
-	return networks.BitcoinNetwork
 }

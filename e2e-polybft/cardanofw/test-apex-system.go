@@ -2412,20 +2412,20 @@ func (a *ApexSystem) SubmitBridgingRequest(
 		return "", fmt.Errorf("source and destination chains are equal")
 	}
 
-	if (data.SourceChain == ChainIDBitcoin || data.DestinationChain == ChainIDBitcoin) &&
+	if (IsBitcoinChain(data.SourceChain) || IsBitcoinChain(data.DestinationChain)) &&
 		!a.isBitcoinInValidatorComponents() {
 		return "", ErrBitcoinNotSupportedUntilValidatorComponents
 	}
 
 	isSourceChainSupported := IsEVMChain(data.SourceChain) || IsCardanoChain(data.SourceChain) ||
-		data.SourceChain == ChainIDSolana || data.SourceChain == ChainIDBitcoin
+		data.SourceChain == ChainIDSolana || IsBitcoinChain(data.SourceChain)
 
 	if !isSourceChainSupported {
 		return "", fmt.Errorf("source chain is not supported")
 	}
 
 	isDestinationChainSupported := IsEVMChain(data.DestinationChain) || IsCardanoChain(data.DestinationChain) ||
-		data.DestinationChain == ChainIDSolana || data.DestinationChain == ChainIDBitcoin
+		data.DestinationChain == ChainIDSolana || IsBitcoinChain(data.DestinationChain)
 
 	if !isDestinationChainSupported {
 		return "", fmt.Errorf("destination chain is not supported")
@@ -2484,7 +2484,7 @@ func (a *ApexSystem) SubmitBridgingRequest(
 
 	// check if bridging direction is supported
 	isSourceChainSolanaType := data.SourceChain == ChainIDSolana
-	isSourceChainBitcoinType := data.SourceChain == ChainIDBitcoin
+	isSourceChainBitcoinType := IsBitcoinChain(data.SourceChain)
 
 	//nolint:gocritic
 	if IsCardanoChain(data.SourceChain) {
