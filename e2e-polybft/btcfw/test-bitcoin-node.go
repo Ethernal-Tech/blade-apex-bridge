@@ -28,6 +28,10 @@ const (
 
 	rpcTimeout = 60 * time.Second
 
+	// minerCallTimeout bounds one generatetoaddress of the background miner. StopMiner waits for a
+	// call in flight, so it waits at most this long.
+	minerCallTimeout = 15 * time.Second
+
 	// providerRetryCount is generous because bitcoind runs one scantxoutset at a time and the
 	// provider's GetUtxos is built on it.
 	providerRetryCount = 120
@@ -236,7 +240,7 @@ func runMiner(ctx context.Context, interval time.Duration, mine func(context.Con
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			callCtx, callCancel := context.WithTimeout(context.Background(), rpcTimeout)
+			callCtx, callCancel := context.WithTimeout(context.Background(), minerCallTimeout)
 			err := mine(callCtx)
 
 			callCancel()
@@ -259,8 +263,9 @@ func checkBitcoindVersion(version int) error {
 	return nil
 }
 
-// StopMiner stops the background miner and waits for it to finish. It is safe to call when no
-// miner runs. Tests that need blocks to stay out (a stuck batch, a full mempool) stop the miner.
+// StopMiner stops the background miner and waits for it to finish. It waits for a mining call that
+// is in flight, at most minerCallTimeout (15 s). It is safe to call when no miner runs. Tests that
+// need blocks to stay out (a stuck batch, a full mempool) stop the miner.
 func (n *Node) StopMiner() {
 	n.minerMu.Lock()
 	cancel, done := n.minerCancel, n.minerDone
@@ -338,7 +343,8 @@ func (n *Node) TxConfirmations(ctx context.Context, txid string) (int64, error) 
 	return tx.Confirmations, nil
 }
 
-// Stop stops the background miner and bitcoind. It is safe to call more than once; the data
+// Stop stops the background miner and bitcoind. Like StopMiner it waits for an in-flight mining
+// call, at most minerCallTimeout. It is safe to call more than once; the data
 // directory is removed with the test's temporary directory.
 func (n *Node) Stop() error {
 	n.stopOnce.Do(func() {

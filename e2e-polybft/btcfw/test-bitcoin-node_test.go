@@ -108,8 +108,8 @@ func TestCheckBitcoindVersion(t *testing.T) {
 }
 
 // TestRunMinerStopWaitsForInFlightCall checks that when runMiner returns no mining call is in
-// flight and none starts afterwards, and that a call that is running when the context is cancelled
-// is not cancelled with it.
+// flight, and that a call that is running when the context is cancelled is not cancelled with it.
+// The fake mining call blocks on a channel, so the test does not depend on timing.
 func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
 	t.Parallel()
 
@@ -118,6 +118,7 @@ func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
 		finished   atomic.Int64
 		cancelSeen atomic.Bool
 		started    = make(chan struct{}, 1)
+		release    = make(chan struct{})
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -126,7 +127,7 @@ func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		runMiner(ctx, 5*time.Millisecond, func(callCtx context.Context) error {
+		runMiner(ctx, time.Millisecond, func(callCtx context.Context) error {
 			calls.Add(1)
 
 			select {
@@ -134,7 +135,7 @@ func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
 			default:
 			}
 
-			time.Sleep(60 * time.Millisecond) // a slow generatetoaddress
+			<-release // a slow generatetoaddress
 
 			if callCtx.Err() != nil {
 				cancelSeen.Store(true)
@@ -148,19 +149,23 @@ func TestRunMinerStopWaitsForInFlightCall(t *testing.T) {
 
 	<-started
 	cancel() // stop while the first call is in flight
-	<-done
+
+	select {
+	case <-done:
+		t.Fatal("runMiner returned while a mining call was in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	<-done // when runMiner has returned, no call is in flight and none starts later
 
 	require.False(t, cancelSeen.Load(), "the in-flight call must not see the cancellation")
 	require.Equal(t, calls.Load(), finished.Load(), "no call is left in flight")
-
-	atStop := calls.Load()
-
-	time.Sleep(100 * time.Millisecond)
-	require.Equal(t, atStop, calls.Load(), "no call starts after the miner stopped")
 }
 
 // TestStopMinerKeepsHeightStable stops the real miner and checks that the height stays the same
-// over several intervals.
+// over several intervals. It is a smoke test with a real node and real time; the deterministic
+// check of the stop is TestRunMinerStopWaitsForInFlightCall.
 func TestStopMinerKeepsHeightStable(t *testing.T) {
 	skipWithoutBitcoind(t)
 

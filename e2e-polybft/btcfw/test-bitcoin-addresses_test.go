@@ -126,7 +126,9 @@ func TestWallet(t *testing.T) {
 
 // TestDeriveBridgeScriptsGolden pins the derivation to fixed keys and addresses. The vector MUST
 // match apex-bridge's bitcoin.DeriveBridgeScripts (branch AD-1273/bitcoin-batcher): the expected
-// values were computed with it from the same keys. If the two derivations drift apart, the
+// values were computed with it from the same keys. The matching apex-bridge test is
+// TestDeriveBridgeScriptsGolden in apex-bridge bitcoin/bridge_scripts_test.go; both must use the
+// same keys and expected addresses. If the two derivations drift apart, the
 // framework would fund and deposit to addresses the validators do not control.
 //
 // The payment keys are the x-only public keys of the private keys 1..4 and the fee keys those of
