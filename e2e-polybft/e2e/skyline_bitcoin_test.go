@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"math/big"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
 	btcwallet "github.com/Ethernal-Tech/bitcoin-infrastructure/wallet"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -179,6 +181,47 @@ func Test_SkylineBitcoin_Framework(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, utxos, 1)
 		require.EqualValues(t, deposit.Value, utxos[0].Value)
+	})
+
+	t.Run("plain transfer with metadata", func(t *testing.T) {
+		const sendSats = int64(50_000)
+
+		adminKey, err := btc.GetAdminPrivateKey()
+		require.NoError(t, err)
+
+		admin, err := btcfw.NewWalletFromHex(adminKey, btccommon.NetworkRegtest)
+		require.NoError(t, err)
+
+		metadata := []byte("AD-1283 e2e metadata")
+
+		txidStr, err := btc.SendTx(ctx, user.BitcoinWallet.PrivateKeyHex(), metadata,
+			[]cardanofw.GenericTxReceiver{{Addr: admin.Address(), Amount: cardanofw.SatToWei(big.NewInt(sendSats))}}, 0)
+		require.NoError(t, err)
+
+		require.NoError(t, node.ConfirmTx(ctx, txidStr))
+
+		txid, err := chainhash.NewHashFromStr(txidStr)
+		require.NoError(t, err)
+
+		mined, err := node.Provider().GetTx(ctx, *txid)
+		require.NoError(t, err)
+
+		var paidAdmin, hasData bool
+
+		for _, out := range mined.TxOut {
+			switch {
+			case bytes.Equal(out.PkScript, admin.PkScript()) && out.Value == sendSats:
+				paidAdmin = true
+			case len(out.PkScript) > 0 && out.PkScript[0] == txscript.OP_RETURN:
+				require.Zero(t, out.Value)
+				require.Contains(t, string(out.PkScript), string(metadata))
+
+				hasData = true
+			}
+		}
+
+		require.True(t, paidAdmin, "no output pays %d sat to the admin address", sendSats)
+		require.True(t, hasData, "no OP_RETURN output with the metadata")
 	})
 
 	t.Run("manual mining and mempool fill", func(t *testing.T) {
