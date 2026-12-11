@@ -13,6 +13,7 @@ import (
 	btcprovider "github.com/Ethernal-Tech/bitcoin-infrastructure/provider"
 	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
 	btcwallet "github.com/Ethernal-Tech/bitcoin-infrastructure/wallet"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +41,9 @@ func Test_SkylineBitcoin_Framework(t *testing.T) {
 		cardanofw.WithUserCnt(1),
 	)
 
-	defer require.True(t, apex.ApexBridgeProcessesRunning())
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
 
 	btc, err := apex.GetBitcoinChain()
 	require.NoError(t, err)
@@ -111,33 +114,33 @@ func Test_SkylineBitcoin_Framework(t *testing.T) {
 			operationFee = uint64(500)
 		)
 
+		// the sub-tests above set these
+		require.NotEmpty(t, bridgeAddr)
+		require.NotEmpty(t, bridgeScript)
+
 		provider := node.Provider()
 		sender := user.BitcoinWallet
 
-		// the deposit goes to Prime, the receiver is the user's Prime address
-		tx, err := btcsendtx.CreateBridgingTx(ctx, provider, btcsendtx.BridgingTxDto{
-			Network:          btccommon.NetworkRegtest,
-			SenderAddr:       sender.Address(),
-			SenderTaprootKey: sender.InternalKey(),
-			BridgeAddr:       bridgeAddr,
-			DstChainID:       cardanofw.ChainIDToInt(cardanofw.ChainIDPrime),
-			Receiver:         btcsendtx.Receiver{Encoding: btcsendtx.EncodingCardano, Bytes: user.PrimeAddress.GetBytes()},
-			Amount:           amount,
-			BridgingFee:      bridgingFee,
-			OperationFee:     operationFee,
-			FeeRate:          btcprovider.FeeRate(bitcoinConfig.DepositFeeRate),
+		// the framework's own deposit path: the deposit goes to Prime, the receiver is the user's
+		// Prime address, and the user's Bitcoin key signs it
+		txidStr, err := btc.BridgingRequest(cardanofw.BridgingRequestParams{
+			Ctx:         ctx,
+			DestChainID: cardanofw.ChainIDPrime,
+			PrivateKey:  sender.PrivateKeyHex(),
+			Receivers: map[string]cardanofw.ReceiverAmount{
+				user.PrimeAddress.String(): {Amount: cardanofw.SatToWei(new(big.Int).SetUint64(amount))},
+			},
+			FeeAmount:    cardanofw.SatToWei(new(big.Int).SetUint64(bridgingFee)),
+			OperationFee: cardanofw.SatToWei(new(big.Int).SetUint64(operationFee)),
 		})
 		require.NoError(t, err)
 
-		signed, err := sender.SignPSBT(tx.Packet)
-		require.NoError(t, err)
-
-		txid, err := provider.Broadcast(ctx, signed)
+		txid, err := chainhash.NewHashFromStr(txidStr)
 		require.NoError(t, err)
 
 		// the background miner confirms it; wait until it is in a block
 		require.Eventually(t, func() bool {
-			status, err := provider.GetTxStatus(ctx, txid)
+			status, err := provider.GetTxStatus(ctx, *txid)
 
 			return err == nil && status.State == btcprovider.TxStateConfirmed
 		}, time.Minute, time.Second, "deposit %s is not mined", txid)
@@ -146,11 +149,11 @@ func Test_SkylineBitcoin_Framework(t *testing.T) {
 		_, err = node.Mine(ctx, confirmations)
 		require.NoError(t, err)
 
-		confs, err := node.TxConfirmations(ctx, txid.String())
+		confs, err := node.TxConfirmations(ctx, txidStr)
 		require.NoError(t, err)
 		require.GreaterOrEqual(t, confs, int64(confirmations+1))
 
-		mined, err := provider.GetTx(ctx, txid)
+		mined, err := provider.GetTx(ctx, *txid)
 		require.NoError(t, err)
 
 		prev, err := provider.GetTx(ctx, mined.TxIn[0].PreviousOutPoint.Hash)
