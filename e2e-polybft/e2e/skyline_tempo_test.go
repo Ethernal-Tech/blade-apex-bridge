@@ -113,11 +113,11 @@ func Test_SkylineTempo_Startup(t *testing.T) {
 	})
 }
 
-// Test_SkylineTempo_HappyPath bridges pathUSD from Tempo to Cardano (cPathUSD) and back. A Tempo payout
+// Test_SkylineTempo_PathUSDToCardano_CPathUSDToTempo bridges pathUSD from Tempo to Cardano (cPathUSD) and back. A Tempo payout
 // also shows that the relayer pays gas in pathUSD, since Tempo has no native coin.
 //
 // Environment: docker with the tempo-localnet image, APEX_BRIDGE_BINARY built with Tempo support.
-func Test_SkylineTempo_HappyPath(t *testing.T) {
+func Test_SkylineTempo_PathUSDToCardano_CPathUSDToTempo(t *testing.T) {
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
@@ -132,13 +132,13 @@ func Test_SkylineTempo_HappyPath(t *testing.T) {
 
 	user := apex.Users[0]
 
-	t.Run("Tempo to Cardano", func(t *testing.T) {
+	t.Run("Tempo to Cardano: pathUSD to cPathUSD", func(t *testing.T) {
 		e2ehelper.ExecuteSingleBridging(
 			t, ctx, apex, user, user, cardanofw.ChainIDTempo, cardanofw.ChainIDCardano,
 			cardanofw.DfmToWei(big.NewInt(10_000_000)), cardanofw.PathUSDTokenID, true)
 	})
 
-	t.Run("Cardano to Tempo", func(t *testing.T) {
+	t.Run("Cardano to Tempo: cPathUSD to pathUSD", func(t *testing.T) {
 		e2ehelper.ExecuteSingleBridging(
 			t, ctx, apex, user, user, cardanofw.ChainIDCardano, cardanofw.ChainIDTempo,
 			cardanofw.DfmToWei(big.NewInt(5_000_000)), cardanofw.CPathUSDTokenID, true)
