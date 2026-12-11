@@ -3,6 +3,7 @@ package cardanofw
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -35,10 +36,13 @@ const (
 	tempoPollIntervalMs         = 2000
 	tempoSyncBatchSize          = 100
 	tempoMaxTxsPerBatch         = 12
+
+	// every test user gets this much of a currency token the test creates
+	tempoUserCurrencyAmount = 1_000_000 * tempoUSD
 )
 
-// NewTempoChainConfig returns the config of a local Tempo chain. The currency is pathUSD and every
-// amount is in its 6-decimal units.
+// NewTempoChainConfig returns the config of a local Tempo chain. The currency is pathUSD unless
+// CreateCurrencyToken is set; every amount is in the 6-decimal units of Tempo stablecoins.
 func NewTempoChainConfig(isEnabled bool) *TestEVMChainConfig {
 	return &TestEVMChainConfig{
 		ChainID:                ChainIDTempo,
@@ -68,6 +72,8 @@ type TestTempoChain struct {
 	*TestEVMChain
 
 	server         *tempofw.TestTempoServer
+	policies       *tempofw.Policies
+	currencyToken  types.Address
 	relayerDataDir string
 }
 
@@ -118,6 +124,20 @@ func (tc *TestTempoChain) RunChain(t *testing.T) error {
 		return err
 	}
 
+	tc.policies, err = tempofw.NewPolicies(tc.jsonRPCAddr)
+	if err != nil {
+		return err
+	}
+
+	tc.currencyToken = tempofw.PathUSDAddress
+
+	if tc.config.CreateCurrencyToken {
+		tc.currencyToken, err = tc.policies.CreateToken(tc.admin, "Bridge Currency USD", "BCUSD")
+		if err != nil {
+			return err
+		}
+	}
+
 	fmt.Printf("%s chain setup done: port = %d\n", tc.config.ChainID, tc.config.StartingPort)
 
 	return nil
@@ -155,17 +175,30 @@ func (tc *TestTempoChain) InitContracts(
 	ctx context.Context, bridgeAdmin *crypto.ECDSAKey, bridgeURL, chainIDsConfig string,
 ) error {
 	return tc.deployGateway(ctx, bridgeAdmin, bridgeURL, chainIDsConfig,
-		"--currency-token", tempofw.PathUSDAddress.String(),
+		"--currency-token", tc.currencyToken.String(),
 		"--decimals", strconv.Itoa(tempofw.Decimals),
 	)
 }
 
-// FundWallets funds the relayer and the test users, sets the relayer's fee token and adds pathUSD
+// FundWallets funds the relayer and the test users, sets the relayer's fee token and adds currency
 // liquidity to the gateway. pathUSD is the default fee token, so the users pay gas without setting one.
 func (tc *TestTempoChain) FundWallets(ctx context.Context) error {
 	for _, addr := range append([]types.Address{tc.relayerWallet.Address()}, tc.config.PreminesAddresses...) {
 		if err := tempofw.FundAddress(ctx, tc.jsonRPCAddr, addr); err != nil {
 			return err
+		}
+	}
+
+	if tc.config.CreateCurrencyToken {
+		if err := tc.policies.Mint(tc.admin, tc.currencyToken, tc.admin.Address(), tc.config.FundAmount); err != nil {
+			return err
+		}
+
+		for _, addr := range tc.config.PreminesAddresses {
+			if err := tc.policies.Mint(
+				tc.admin, tc.currencyToken, addr, big.NewInt(tempoUserCurrencyAmount)); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -179,7 +212,12 @@ func (tc *TestTempoChain) FundWallets(ctx context.Context) error {
 		return err
 	}
 
-	return tc.runGatewayAdmin("gateway-fund", "--amount", tc.config.FundAmount.String())
+	return tc.FundGateway(tc.config.FundAmount)
+}
+
+// FundGateway moves amount of the admin's currency into the gateway hot wallet
+func (tc *TestTempoChain) FundGateway(amount *big.Int) error {
+	return tc.runGatewayAdmin("gateway-fund", "--amount", amount.String())
 }
 
 func (tc *TestTempoChain) GenerateChainConfigs(indx int, validator *TestApexValidator) error {
@@ -208,20 +246,21 @@ func (tc *TestTempoChain) PopulateApexSystem(t *testing.T, apexSystem *ApexSyste
 
 	apexSystem.TempoInfo = tc.getChainInfo(t)
 	apexSystem.TempoInfo.NativeTokenWalletAddress = tc.nativeTokenWalletAddr
+	apexSystem.TempoInfo.CurrencyTokenAddress = tc.currencyToken
 
 	return nil
 }
 
-// GetAddressBalance returns the pathUSD balance in wei, like every chain's balance in the tests:
+// GetAddressBalance returns the currency balance in wei, like every chain's balance in the tests:
 // eth_getBalance on Tempo returns a placeholder
 func (tc *TestTempoChain) GetAddressBalance(ctx context.Context, addr string) (map[string]*big.Int, error) {
-	balances, err := tc.GetAddressBalanceWithTokenName(ctx, addr, tempofw.PathUSDAddress.String())
+	balances, err := tc.GetAddressBalanceWithTokenName(ctx, addr, tc.currencyToken.String())
 	if err != nil {
 		return nil, err
 	}
 
 	return map[string]*big.Int{
-		infrawallet.AdaTokenName: balances[tempofw.PathUSDAddress.String()],
+		infrawallet.AdaTokenName: balances[tc.currencyToken.String()],
 	}, nil
 }
 
@@ -246,8 +285,8 @@ func (tc *TestTempoChain) GetAddressBalanceWithTokenName(
 	return balances, nil
 }
 
-// BridgingRequest sends the request with the receiver amounts converted from wei to pathUSD units.
-// The fees come from the chain config, which is already in pathUSD units.
+// BridgingRequest sends the request with the receiver amounts converted from wei to currency units.
+// The fees come from the chain config, which is already in currency units.
 func (tc *TestTempoChain) BridgingRequest(brParams BridgingRequestParams) (string, error) {
 	receivers := make(map[string]ReceiverAmount, len(brParams.Receivers))
 
@@ -278,7 +317,7 @@ func (tc *TestTempoChain) IsGatewayPaused() (bool, error) {
 	return callGateway[bool](tc, gatewayPausedMethod)
 }
 
-// SetMinAmounts sets the gateway minimums; every amount is in pathUSD units
+// SetMinAmounts sets the gateway minimums; every amount is in currency units
 func (tc *TestTempoChain) SetMinAmounts(
 	minFee, minBridgingAmount, minTokenBridgingAmount, minOperationFee *big.Int,
 ) error {
@@ -296,7 +335,7 @@ func (tc *TestTempoChain) SetMinAmounts(
 	return tc.runGatewayAdmin("set-min-amounts", args...)
 }
 
-// MinFee is the gateway's minimal bridging fee in pathUSD units
+// MinFee is the gateway's minimal bridging fee in currency units
 func (tc *TestTempoChain) MinFee() (*big.Int, error) {
 	return callGateway[*big.Int](tc, gatewayMinFeeMethod)
 }
@@ -354,6 +393,41 @@ func callGateway[T any](tc *TestTempoChain, method *abi.Method, args ...interfac
 	return value, nil
 }
 
+// SetCurrencyTransferPolicy sets the TIP-403 transfer policy of a currency token the test created
+func (tc *TestTempoChain) SetCurrencyTransferPolicy(policyID uint64) error {
+	if !tc.config.CreateCurrencyToken {
+		return errors.New("the currency is pathUSD, whose transfer policy the test does not control")
+	}
+
+	return tc.policies.SetTransferPolicy(tc.admin, tc.currencyToken, policyID)
+}
+
+// DirectBridgingRequest calls Gateway.withdraw without the checks of sendtx, so the request can be
+// one the oracles reject. Amounts and fees are in currency units; the gateway pulls the currency
+// with transferFrom, so the sender approves it first.
+func (tc *TestTempoChain) DirectBridgingRequest(
+	sender *crypto.ECDSAKey, dstChainID uint8, receivers []GatewayReceiver, fee, operationFee *big.Int,
+) (string, error) {
+	total := new(big.Int).Add(fee, operationFee)
+	for _, receiver := range receivers {
+		total.Add(total, receiver.Amount)
+	}
+
+	if err := tc.policies.Approve(sender, tc.currencyToken, tc.gatewayAddr, total); err != nil {
+		return "", err
+	}
+
+	return tc.policies.Send(sender, tc.gatewayAddr, gatewayWithdrawMethod,
+		[]interface{}{dstChainID, receivers, fee, operationFee})
+}
+
+// GatewayReceiver is a receiver of Gateway.withdraw
+type GatewayReceiver struct {
+	Receiver string   `abi:"receiver"`
+	Amount   *big.Int `abi:"amount"`
+	TokenID  uint16   `abi:"tokenId"`
+}
+
 // AdminKey is the key that deployed the gateway; it is funded with every local stablecoin
 func (tc *TestTempoChain) AdminKey() *crypto.ECDSAKey {
 	return tc.admin
@@ -380,6 +454,8 @@ func (tc *TestTempoChain) RegisterGatewayToken(
 var (
 	isReceiverAllowedMethod = abi.MustNewMethod(
 		"function isReceiverAllowed(uint16 tokenId, address receiver) view returns (bool)")
-	gatewayPausedMethod = abi.MustNewMethod("function paused() view returns (bool)")
-	gatewayMinFeeMethod = abi.MustNewMethod("function minFee() view returns (uint256)")
+	gatewayPausedMethod   = abi.MustNewMethod("function paused() view returns (bool)")
+	gatewayMinFeeMethod   = abi.MustNewMethod("function minFee() view returns (uint256)")
+	gatewayWithdrawMethod = abi.MustNewMethod("function withdraw(uint8 destinationChainId, " +
+		"(string receiver, uint256 amount, uint16 tokenId)[] receivers, uint256 fee, uint256 operationFee)")
 )

@@ -88,6 +88,10 @@ type TestEVMChainConfig struct {
 	// pulls with transferFrom, so sendtx gets --src-currency-token
 	CurrencyToken bool
 
+	// CreateCurrencyToken makes the test create its own TIP-20 as the Tempo gateway currency instead of
+	// pathUSD, so that it controls the currency's transfer policy
+	CreateCurrencyToken bool
+
 	// Tokens that should be locked/unlocked on this chain
 	LockUnlockTokens []EVMTokenInfo
 

@@ -48,12 +48,13 @@ var (
 	grantRoleMethod              = abi.MustNewMethod("function grantRole(bytes32 role, address account)")
 	mintMethod                   = abi.MustNewMethod("function mint(address to, uint256 amount)")
 	changeTransferPolicyIDMethod = abi.MustNewMethod("function changeTransferPolicyId(uint64 newPolicyId)")
+	approveMethod                = abi.MustNewMethod("function approve(address spender, uint256 amount)")
 
 	issuerRole = [32]byte(crypto.Keccak256([]byte("ISSUER_ROLE")))
 )
 
-// Policies creates TIP-403 policies and TIP-20 tokens on a Tempo node. Every call is sent and mined
-// before it returns, so the IDs and addresses it returns are ready to use.
+// Policies creates TIP-403 policies and TIP-20 tokens on a Tempo node and sends calls to its contracts.
+// Every call is sent and mined before it returns, so the IDs and addresses it returns are ready to use.
 type Policies struct {
 	relayer txrelayer.TxRelayer
 }
@@ -150,6 +151,37 @@ func (p *Policies) SetTransferPolicy(admin *crypto.ECDSAKey, token types.Address
 	return p.send(admin, token, changeTransferPolicyIDMethod, []interface{}{policyID})
 }
 
+// Approve lets the spender transfer amount of the token from the owner
+func (p *Policies) Approve(owner *crypto.ECDSAKey, token, spender types.Address, amount *big.Int) error {
+	return p.send(owner, token, approveMethod, []interface{}{spender, amount})
+}
+
+// Send sends a call of method to the contract and returns the hash of the mined transaction.
+// A reverted transaction is an error.
+func (p *Policies) Send(
+	key *crypto.ECDSAKey, to types.Address, method *abi.Method, args []interface{},
+) (string, error) {
+	input, err := method.Encode(args)
+	if err != nil {
+		return "", fmt.Errorf("encode %s: %w", method.Name, err)
+	}
+
+	receipt, err := p.relayer.SendTransaction(types.NewTx(types.NewLegacyTx(
+		types.WithFrom(key.Address()),
+		types.WithTo(&to),
+		types.WithInput(input),
+	)), key)
+	if err != nil {
+		return "", fmt.Errorf("send %s: %w", method.Name, err)
+	}
+
+	if receipt.Status != uint64(types.ReceiptSuccess) {
+		return "", errors.New(method.Name + " failed: tx " + receipt.TransactionHash.String())
+	}
+
+	return receipt.TransactionHash.String(), nil
+}
+
 // sendForPolicyID reads the policy ID the registry will assign, then creates the policy.
 // Policy IDs are sequential, so this holds while nobody else creates policies in between.
 func (p *Policies) sendForPolicyID(admin *crypto.ECDSAKey, method *abi.Method, args []interface{}) (uint64, error) {
@@ -188,23 +220,7 @@ func (p *Policies) call(
 }
 
 func (p *Policies) send(key *crypto.ECDSAKey, to types.Address, method *abi.Method, args []interface{}) error {
-	input, err := method.Encode(args)
-	if err != nil {
-		return fmt.Errorf("encode %s: %w", method.Name, err)
-	}
+	_, err := p.Send(key, to, method, args)
 
-	receipt, err := p.relayer.SendTransaction(types.NewTx(types.NewLegacyTx(
-		types.WithFrom(key.Address()),
-		types.WithTo(&to),
-		types.WithInput(input),
-	)), key)
-	if err != nil {
-		return fmt.Errorf("send %s: %w", method.Name, err)
-	}
-
-	if receipt.Status != uint64(types.ReceiptSuccess) {
-		return errors.New(method.Name + " failed: tx " + receipt.TransactionHash.String())
-	}
-
-	return nil
+	return err
 }

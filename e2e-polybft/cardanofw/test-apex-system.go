@@ -19,7 +19,6 @@ import (
 	"github.com/0xPolygon/polygon-edge/crypto"
 
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/framework"
-	"github.com/0xPolygon/polygon-edge/e2e-polybft/tempofw"
 	"github.com/0xPolygon/polygon-edge/txrelayer"
 	"github.com/0xPolygon/polygon-edge/types"
 	infracommon "github.com/Ethernal-Tech/cardano-infrastructure/common"
@@ -103,6 +102,9 @@ type EVMChainInfo struct {
 	JSONRPCAddr              string
 	AdminKey                 *crypto.ECDSAKey
 	FundBlockNum             uint64
+
+	// CurrencyTokenAddress is the token the gateway uses as the currency on a chain without a native coin
+	CurrencyTokenAddress types.Address
 
 	// Bridging directions
 	DestChain map[ChainID][]Direction
@@ -2606,8 +2608,8 @@ func (a *ApexSystem) destinationSendtxWaitParams(
 			tokenContractAddr = dstTokenName
 			dstTokenName = ""
 		} else if dstChain == ChainIDTempo && dstTokenName == cardanowallet.AdaTokenName {
-			// Tempo has no native coin: the currency is the pathUSD token
-			tokenContractAddr = tempofw.PathUSDAddress.String()
+			// Tempo has no native coin: the currency is a token
+			tokenContractAddr = a.TempoInfo.CurrencyTokenAddress.String()
 			dstTokenName = ""
 		}
 	}

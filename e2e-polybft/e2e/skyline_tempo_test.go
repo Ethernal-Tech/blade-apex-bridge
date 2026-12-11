@@ -22,6 +22,7 @@ import (
 	"github.com/0xPolygon/polygon-edge/types"
 	infrawallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 )
 
 // Test_SkylineTempo_Startup starts the skyline bridge with a local Tempo node next to Cardano
@@ -193,13 +194,9 @@ func Test_SkylineTempo_RefundsAndGatewayAdmin(t *testing.T) {
 		policies, err := tempofw.NewPolicies(tempo.RPCURL())
 		require.NoError(t, err)
 
-		key, err := crypto.GenerateECDSAKey()
-		require.NoError(t, err)
-		require.NoError(t, tempofw.FundAddress(ctx, tempo.RPCURL(), key.Address()))
+		receiver := newTempoReceiver(t, ctx, tempo)
 		require.NoError(t, policies.SetReceivePolicy(
-			key, tempofw.RejectAllSendersPolicyID, tempofw.AllowAllPolicyID, types.ZeroAddress))
-
-		receiver := &cardanofw.TestApexUser{HasTempoWallet: true, TempoWallet: key, TempoAddress: key.Address()}
+			receiver.TempoWallet, tempofw.RejectAllSendersPolicyID, tempofw.AllowAllPolicyID, types.ZeroAddress))
 
 		requireCardanoToTempoRefund(t, ctx, apex, user, receiver, cardanofw.DfmToWei(big.NewInt(3_000_000)))
 	})
@@ -232,36 +229,14 @@ func Test_SkylineTempo_RefundsAndGatewayAdmin(t *testing.T) {
 	t.Run("Relayer holds a batch while the gateway is paused and pays it out after unpause", func(t *testing.T) {
 		const relayerIdleCheck = 30 * time.Second
 
-		sendAmount := cardanofw.DfmToWei(big.NewInt(5_000_000))
-
-		tokensInfo, err := apex.GetBridgingTokensInfo(
-			cardanofw.ChainIDCardano, cardanofw.ChainIDTempo, cardanofw.CPathUSDTokenID)
-		require.NoError(t, err)
-
-		receiverBefore := tokenBalance(t, ctx, apex, user, cardanofw.ChainIDTempo, tokensInfo.DstTokenName)
+		request := newCardanoToTempoRequest(t, ctx, apex, user, user, cardanofw.DfmToWei(big.NewInt(5_000_000)))
 
 		// the oracles check the receiver while the gateway is running, so the request reaches a batch;
 		// the relayer is stopped so that the gateway is paused before the batch is submitted
 		require.NoError(t, apex.StopRelayer())
 
-		txHash, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
-			Context:          ctx,
-			SourceChain:      cardanofw.ChainIDCardano,
-			DestinationChain: cardanofw.ChainIDTempo,
-			Sender:           user,
-			WeiAmount:        sendAmount,
-			SrcTokenID:       cardanofw.CPathUSDTokenID,
-			Receivers:        []*cardanofw.TestApexUser{user},
-			TokensInfo:       tokensInfo,
-		})
-		require.NoError(t, err)
-
-		// with the relayer stopped, the validators move a confirmed batch's requests on to
-		// SubmittedToDestination, sometimes between two polls of IncludedInBatch
-		_, err = cardanofw.WaitForRequestStates(ctx, apex, cardanofw.ChainIDCardano, txHash, apex.Config.APIKey,
-			[]string{cardanofw.BatchStateIncludedInBatch, cardanofw.BatchStateSubmittedToDestination},
-			cardanofw.DefaultRequestStateTimeoutSec)
-		require.NoError(t, err)
+		request.submit(t, ctx, apex)
+		request.requireBatched(t, ctx, apex)
 
 		require.NoError(t, tempo.PauseGateway())
 		requireGatewayPaused(t, tempo, true)
@@ -274,14 +249,13 @@ func Test_SkylineTempo_RefundsAndGatewayAdmin(t *testing.T) {
 
 		require.Equal(t, nonceBefore, relayerNonce(t, tempo, apex.TempoInfo.RelayerAddress),
 			"the relayer sent a transaction to the paused gateway")
-		require.Equal(t, receiverBefore,
-			tokenBalance(t, ctx, apex, user, cardanofw.ChainIDTempo, tokensInfo.DstTokenName))
+		require.Equal(t, request.receiverBefore,
+			tokenBalance(t, ctx, apex, user, cardanofw.ChainIDTempo, request.tokensInfo.DstTokenName))
 
 		require.NoError(t, tempo.UnpauseGateway())
 		requireGatewayPaused(t, tempo, false)
 
-		require.NoError(t, apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDTempo,
-			new(big.Int).Add(receiverBefore, sendAmount), 60, 5*time.Second, tokensInfo.DstTokenName))
+		request.requireDelivered(t, ctx, apex, 100)
 	})
 
 	t.Run("set-min-amounts takes the min fee in pathUSD units", func(t *testing.T) {
@@ -370,6 +344,236 @@ func Test_SkylineTempo_RefundsAndGatewayAdmin(t *testing.T) {
 	})
 }
 
+// Test_SkylineTempo_PolicyAndPauseRefunds uses its own TIP-20 as the gateway currency, so it can set
+// the currency's transfer policy. It checks the refunds of requests the gateway cannot pay out: a
+// receiver blocked before or after the oracles checked it, the gateway's own wallet blocked as a
+// sender, and a pause that outlasts a batch. It also checks that a blocked sender cannot bridge from
+// Tempo, and that a Tempo request the oracles reject is refunded on Tempo once a pause ends.
+//
+// Environment: docker with the tempo-localnet image, APEX_BRIDGE_BINARY built with Tempo support.
+// Three subtests wait for a batch TTL (600 Tempo blocks, about 5 minutes) to expire.
+func Test_SkylineTempo_PolicyAndPauseRefunds(t *testing.T) {
+	const (
+		// a batch that is never submitted fails once its TTL is behind the finalized block,
+		// then its requests are validated again and batched or refunded
+		afterFailedBatchRetries = 400 // 20 minutes at 3 s
+		relayerIdleCheck        = 30 * time.Second
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	tempoConfig := cardanofw.NewTempoChainConfig(true)
+	tempoConfig.CreateCurrencyToken = true
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithTempoConfig(tempoConfig),
+		cardanofw.WithUserCnt(3),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	tempo, ok := apex.GetChainMust(t, cardanofw.ChainIDTempo).(*cardanofw.TestTempoChain)
+	require.True(t, ok)
+
+	policies, err := tempofw.NewPolicies(tempo.RPCURL())
+	require.NoError(t, err)
+
+	admin := tempo.AdminKey()
+	user := apex.Users[0]
+	amount := cardanofw.DfmToWei(big.NewInt(3_000_000))
+
+	blacklist, err := policies.CreatePolicy(admin, tempofw.PolicyTypeBlacklist)
+	require.NoError(t, err)
+	require.NoError(t, tempo.SetCurrencyTransferPolicy(blacklist))
+
+	setBlacklisted := func(t *testing.T, account types.Address, restricted bool) {
+		t.Helper()
+
+		require.NoError(t, policies.SetBlacklisted(admin, blacklist, account, restricted))
+	}
+
+	t.Run("Tempo to Cardano: every user gets cPathUSD", func(t *testing.T) {
+		tokensInfo, err := apex.GetBridgingTokensInfo(
+			cardanofw.ChainIDTempo, cardanofw.ChainIDCardano, cardanofw.PathUSDTokenID)
+		require.NoError(t, err)
+
+		sendAmount := cardanofw.DfmToWei(big.NewInt(20_000_000))
+
+		_, err = apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+			Context:          ctx,
+			SourceChain:      cardanofw.ChainIDTempo,
+			DestinationChain: cardanofw.ChainIDCardano,
+			Sender:           user,
+			WeiAmount:        sendAmount,
+			SrcTokenID:       cardanofw.PathUSDTokenID,
+			Receivers:        apex.Users,
+			TokensInfo:       tokensInfo,
+		})
+		require.NoError(t, err)
+
+		for _, receiver := range apex.Users {
+			require.NoError(t, apex.WaitForExactAmount(ctx, receiver, cardanofw.ChainIDCardano,
+				sendAmount, 100, 3*time.Second, tokensInfo.DstTokenName))
+		}
+	})
+
+	t.Run("Cardano to Tempo: a blacklisted receiver is refunded", func(t *testing.T) {
+		receiver := newTempoReceiver(t, ctx, tempo)
+		setBlacklisted(t, receiver.TempoAddress, true)
+
+		requireCardanoToTempoRefund(t, ctx, apex, user, receiver, amount)
+	})
+
+	t.Run("Cardano to Tempo: receivers blocked after the oracles checked them are refunded "+
+		"after the batch fails, the other request is delivered", func(t *testing.T) {
+		blacklisted, holding := newTempoReceiver(t, ctx, tempo), newTempoReceiver(t, ctx, tempo)
+
+		requests := []*cardanoToTempoRequest{
+			newCardanoToTempoRequest(t, ctx, apex, apex.Users[1], blacklisted, amount),
+			newCardanoToTempoRequest(t, ctx, apex, apex.Users[2], holding, amount),
+			newCardanoToTempoRequest(t, ctx, apex, user, user, amount),
+		}
+
+		// the requests pass the oracles' check and reach a batch while the relayer is stopped; they
+		// are sent together so that they usually share the batch
+		require.NoError(t, apex.StopRelayer())
+
+		var group errgroup.Group
+
+		for _, request := range requests {
+			group.Go(func() error { return request.send(ctx, apex) })
+		}
+
+		require.NoError(t, group.Wait())
+
+		for _, request := range requests {
+			request.requireSent(t, ctx, apex)
+			request.requireBatched(t, ctx, apex)
+		}
+
+		setBlacklisted(t, blacklisted.TempoAddress, true)
+		require.NoError(t, policies.SetReceivePolicy(
+			holding.TempoWallet, tempofw.RejectAllSendersPolicyID, tempofw.AllowAllPolicyID, types.ZeroAddress))
+
+		// gas estimation of the batch reverts, so the relayer sends nothing and the batch TTL expires
+		require.NoError(t, apex.StartRelayer(ctx))
+
+		requests[0].requireRefunded(t, ctx, apex, afterFailedBatchRetries)
+		requests[1].requireRefunded(t, ctx, apex, afterFailedBatchRetries)
+		requests[2].requireDelivered(t, ctx, apex, afterFailedBatchRetries)
+	})
+
+	t.Run("Cardano to Tempo: everything is refunded while the gateway wallet is blacklisted", func(t *testing.T) {
+		setBlacklisted(t, apex.TempoInfo.NativeTokenWalletAddress, true)
+		defer setBlacklisted(t, apex.TempoInfo.NativeTokenWalletAddress, false)
+
+		requireCardanoToTempoRefund(t, ctx, apex, user, user, amount)
+	})
+
+	t.Run("Tempo to Cardano: sendtx from a blacklisted sender fails", func(t *testing.T) {
+		setBlacklisted(t, user.TempoAddress, true)
+		defer setBlacklisted(t, user.TempoAddress, false)
+
+		_, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+			Context:          ctx,
+			SourceChain:      cardanofw.ChainIDTempo,
+			DestinationChain: cardanofw.ChainIDCardano,
+			Sender:           user,
+			WeiAmount:        amount,
+			SrcTokenID:       cardanofw.PathUSDTokenID,
+			Receivers:        []*cardanofw.TestApexUser{user},
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("Cardano to Tempo: a request batched before a pause that outlasts the batch is refunded, "+
+		"fund works while paused", func(t *testing.T) {
+		request := newCardanoToTempoRequest(t, ctx, apex, user, user, amount)
+
+		require.NoError(t, apex.StopRelayer())
+
+		request.submit(t, ctx, apex)
+		request.requireBatched(t, ctx, apex)
+
+		require.NoError(t, tempo.PauseGateway())
+		requireGatewayPaused(t, tempo, true)
+
+		defer func() {
+			require.NoError(t, tempo.UnpauseGateway())
+			requireGatewayPaused(t, tempo, false)
+		}()
+
+		require.NoError(t, apex.StartRelayer(ctx))
+
+		fundAmount := big.NewInt(1_000_000)
+		walletBefore := currencyBalance(t, ctx, tempo, apex.TempoInfo.NativeTokenWalletAddress)
+
+		require.NoError(t, policies.Mint(admin, apex.TempoInfo.CurrencyTokenAddress, admin.Address(), fundAmount))
+		require.NoError(t, tempo.FundGateway(fundAmount))
+		require.Equal(t, new(big.Int).Add(walletBefore, cardanofw.DfmToWei(fundAmount)),
+			currencyBalance(t, ctx, tempo, apex.TempoInfo.NativeTokenWalletAddress))
+
+		request.requireRefunded(t, ctx, apex, afterFailedBatchRetries)
+	})
+
+	t.Run("Tempo to Cardano: a request the oracles reject is refunded on Tempo after a pause ends", func(t *testing.T) {
+		const unregisteredChainID = 99
+
+		fee, operationFee := tempoConfig.MinBridgingFee, tempoConfig.MinOperationFee
+		sent := big.NewInt(2_000_000)
+
+		before := currencyBalance(t, ctx, tempo, user.TempoAddress)
+
+		// the refund batch is held while the gateway is paused and paid after unpause
+		require.NoError(t, apex.StopRelayer())
+
+		txHash, err := tempo.DirectBridgingRequest(user.TempoWallet, unregisteredChainID,
+			[]cardanofw.GatewayReceiver{{
+				Receiver: user.GetAddress(cardanofw.ChainIDCardano),
+				Amount:   sent,
+				TokenID:  cardanofw.PathUSDTokenID,
+			}}, fee, operationFee)
+		require.NoError(t, err)
+
+		afterSend := new(big.Int).Sub(before,
+			cardanofw.DfmToWei(new(big.Int).Add(sent, new(big.Int).Add(fee, operationFee))))
+		require.Equal(t, afterSend, currencyBalance(t, ctx, tempo, user.TempoAddress))
+
+		_, err = cardanofw.WaitForRequestStates(ctx, apex, cardanofw.ChainIDTempo, txHash, apex.Config.APIKey,
+			[]string{cardanofw.BatchStateIncludedInBatch, cardanofw.BatchStateSubmittedToDestination},
+			cardanofw.DefaultRequestStateTimeoutSec)
+		require.NoError(t, err)
+
+		require.NoError(t, tempo.PauseGateway())
+		requireGatewayPaused(t, tempo, true)
+		require.NoError(t, apex.StartRelayer(ctx))
+
+		time.Sleep(relayerIdleCheck)
+		require.Equal(t, afterSend, currencyBalance(t, ctx, tempo, user.TempoAddress))
+
+		require.NoError(t, tempo.UnpauseGateway())
+		requireGatewayPaused(t, tempo, false)
+
+		// the refund returns the amount less the refund fee, which stays in the bridge
+		require.NoError(t, apex.WaitForAmountInRange(ctx, user, cardanofw.ChainIDTempo,
+			afterSend, before, 100, 3*time.Second, infrawallet.AdaTokenName))
+	})
+}
+
+func currencyBalance(
+	t *testing.T, ctx context.Context, tempo *cardanofw.TestTempoChain, addr types.Address,
+) *big.Int {
+	t.Helper()
+
+	balances, err := tempo.GetAddressBalance(ctx, addr.String())
+	require.NoError(t, err)
+
+	return balances[infrawallet.AdaTokenName]
+}
+
 // requireCardanoToTempoRefund sends cPathUSD from Cardano to Tempo and checks that the oracles refund
 // it: the sender gets every cPathUSD back on Cardano and the receiver gets nothing on Tempo
 func requireCardanoToTempoRefund(
@@ -378,39 +582,123 @@ func requireCardanoToTempoRefund(
 ) {
 	t.Helper()
 
+	request := newCardanoToTempoRequest(t, ctx, apex, sender, receiver, amount)
+	request.submit(t, ctx, apex)
+	request.requireRefunded(t, ctx, apex, 100)
+}
+
+// cardanoToTempoRequest is a cPathUSD transfer from Cardano to Tempo with the balances before it
+type cardanoToTempoRequest struct {
+	sender, receiver *cardanofw.TestApexUser
+	amount           *big.Int
+	tokensInfo       *cardanofw.BridgingTokensInfo
+	senderBefore     *big.Int
+	receiverBefore   *big.Int
+	txHash           string
+}
+
+func newCardanoToTempoRequest(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, sender, receiver *cardanofw.TestApexUser,
+	amount *big.Int,
+) *cardanoToTempoRequest {
+	t.Helper()
+
 	tokensInfo, err := apex.GetBridgingTokensInfo(
 		cardanofw.ChainIDCardano, cardanofw.ChainIDTempo, cardanofw.CPathUSDTokenID)
 	require.NoError(t, err)
 
-	senderBefore := tokenBalance(t, ctx, apex, sender, cardanofw.ChainIDCardano, tokensInfo.SrcTokenName)
-	receiverBefore := tokenBalance(t, ctx, apex, receiver, cardanofw.ChainIDTempo, tokensInfo.DstTokenName)
+	return &cardanoToTempoRequest{
+		sender:         sender,
+		receiver:       receiver,
+		amount:         amount,
+		tokensInfo:     tokensInfo,
+		senderBefore:   tokenBalance(t, ctx, apex, sender, cardanofw.ChainIDCardano, tokensInfo.SrcTokenName),
+		receiverBefore: tokenBalance(t, ctx, apex, receiver, cardanofw.ChainIDTempo, tokensInfo.DstTokenName),
+	}
+}
 
-	txHash, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+// send submits the request and returns its error instead of failing the test, so that it can run
+// in a goroutine
+func (r *cardanoToTempoRequest) send(ctx context.Context, apex *cardanofw.ApexSystem) (err error) {
+	r.txHash, err = apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
 		Context:          ctx,
 		SourceChain:      cardanofw.ChainIDCardano,
 		DestinationChain: cardanofw.ChainIDTempo,
-		Sender:           sender,
-		WeiAmount:        amount,
+		Sender:           r.sender,
+		WeiAmount:        r.amount,
 		SrcTokenID:       cardanofw.CPathUSDTokenID,
-		Receivers:        []*cardanofw.TestApexUser{receiver},
-		TokensInfo:       tokensInfo,
+		Receivers:        []*cardanofw.TestApexUser{r.receiver},
+		TokensInfo:       r.tokensInfo,
 	})
-	require.NoError(t, err)
 
-	fmt.Printf("Tx sent. hash: %s\n", txHash)
+	return err
+}
 
-	// wait for the sent amount to leave first, so that the restored balance below is the refund
-	afterSend := new(big.Int).Sub(senderBefore, amount)
+// submit sends the request and waits for the sent cPathUSD to leave the sender, so that a restored
+// balance later is the refund
+func (r *cardanoToTempoRequest) submit(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem) {
+	t.Helper()
 
-	_, err = apex.WaitForAmount(ctx, sender, cardanofw.ChainIDCardano, func(val *big.Int) bool {
+	require.NoError(t, r.send(ctx, apex))
+	r.requireSent(t, ctx, apex)
+}
+
+func (r *cardanoToTempoRequest) requireSent(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem) {
+	t.Helper()
+
+	fmt.Printf("Tx sent. hash: %s\n", r.txHash)
+
+	afterSend := new(big.Int).Sub(r.senderBefore, r.amount)
+
+	_, err := apex.WaitForAmount(ctx, r.sender, cardanofw.ChainIDCardano, func(val *big.Int) bool {
 		return val.Cmp(afterSend) == 0
-	}, 30, 2*time.Second, tokensInfo.SrcTokenName)
+	}, 30, 2*time.Second, r.tokensInfo.SrcTokenName)
 	require.NoError(t, err)
+}
 
-	// the refund returns every cPathUSD, its fee is paid in ada
-	require.NoError(t, apex.WaitForExactAmount(ctx, sender, cardanofw.ChainIDCardano,
-		senderBefore, 100, 3*time.Second, tokensInfo.SrcTokenName))
-	require.Equal(t, receiverBefore, tokenBalance(t, ctx, apex, receiver, cardanofw.ChainIDTempo, tokensInfo.DstTokenName))
+// requireBatched waits until the request is in a batch the validators signed
+func (r *cardanoToTempoRequest) requireBatched(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem) {
+	t.Helper()
+
+	// with the relayer stopped, the validators move a confirmed batch's requests on to
+	// SubmittedToDestination, sometimes between two polls of IncludedInBatch
+	_, err := cardanofw.WaitForRequestStates(ctx, apex, cardanofw.ChainIDCardano, r.txHash, apex.Config.APIKey,
+		[]string{cardanofw.BatchStateIncludedInBatch, cardanofw.BatchStateSubmittedToDestination},
+		cardanofw.DefaultRequestStateTimeoutSec)
+	require.NoError(t, err)
+}
+
+// requireRefunded waits for the sender to get every cPathUSD back (the refund fee is paid in ada)
+// and checks that the receiver got nothing
+func (r *cardanoToTempoRequest) requireRefunded(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, numRetries int,
+) {
+	t.Helper()
+
+	require.NoError(t, apex.WaitForExactAmount(ctx, r.sender, cardanofw.ChainIDCardano,
+		r.senderBefore, numRetries, 3*time.Second, r.tokensInfo.SrcTokenName))
+	require.Equal(t, r.receiverBefore,
+		tokenBalance(t, ctx, apex, r.receiver, cardanofw.ChainIDTempo, r.tokensInfo.DstTokenName))
+}
+
+func (r *cardanoToTempoRequest) requireDelivered(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, numRetries int,
+) {
+	t.Helper()
+
+	require.NoError(t, apex.WaitForExactAmount(ctx, r.receiver, cardanofw.ChainIDTempo,
+		new(big.Int).Add(r.receiverBefore, r.amount), numRetries, 3*time.Second, r.tokensInfo.DstTokenName))
+}
+
+// newTempoReceiver returns a user with only a Tempo wallet, funded with pathUSD for gas
+func newTempoReceiver(t *testing.T, ctx context.Context, tempo *cardanofw.TestTempoChain) *cardanofw.TestApexUser {
+	t.Helper()
+
+	key, err := crypto.GenerateECDSAKey()
+	require.NoError(t, err)
+	require.NoError(t, tempofw.FundAddress(ctx, tempo.RPCURL(), key.Address()))
+
+	return &cardanofw.TestApexUser{HasTempoWallet: true, TempoWallet: key, TempoAddress: key.Address()}
 }
 
 func requireGatewayPaused(t *testing.T, tempo *cardanofw.TestTempoChain, expected bool) {
