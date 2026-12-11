@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"github.com/0xPolygon/polygon-edge/crypto"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
 	"github.com/0xPolygon/polygon-edge/types"
+	btccommon "github.com/Ethernal-Tech/bitcoin-infrastructure/common"
 	cardanowallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	solanawallet "github.com/Ethernal-Tech/solana-infrastructure/wallet"
 )
@@ -25,6 +27,9 @@ type ApexNetworkTypes struct {
 	IsScrollEnabled   bool
 	IsUnichainEnabled bool
 	IsSolanaEnabled   bool
+	IsBitcoinEnabled  bool
+	// BitcoinNetwork is the network of the user's Bitcoin address, regtest when empty.
+	BitcoinNetwork btccommon.Network
 }
 
 type ApexNetworkTypesParams struct {
@@ -41,7 +46,8 @@ type ApexNetworkTypesParams struct {
 	ScrollConfig   *TestEVMChainConfig
 	UnichainConfig *TestEVMChainConfig
 
-	SolanaConfig *TestSolanaChainConfig
+	SolanaConfig  *TestSolanaChainConfig
+	BitcoinConfig *TestBitcoinChainConfig
 }
 
 func NewApexNetworkTypes(p ApexNetworkTypesParams) *ApexNetworkTypes {
@@ -64,7 +70,14 @@ func NewApexNetworkTypes(p ApexNetworkTypesParams) *ApexNetworkTypes {
 		solanaIsEnabled = p.SolanaConfig.IsEnabled
 	}
 
+	bitcoinNetwork := btccommon.NetworkRegtest
+	if p.BitcoinConfig != nil && p.BitcoinConfig.Network != "" {
+		bitcoinNetwork = p.BitcoinConfig.Network
+	}
+
 	return &ApexNetworkTypes{
+		IsBitcoinEnabled:  p.BitcoinConfig != nil && p.BitcoinConfig.IsEnabled,
+		BitcoinNetwork:    bitcoinNetwork,
 		Prime:             p.PrimeConfig.NetworkType,
 		Vector:            vectorNetworkType,
 		IsVectorEnabled:   vectorIsEnabled,
@@ -96,6 +109,7 @@ func NewApexNetworkTypesFromSystem(apex *ApexSystem) *ApexNetworkTypes {
 		ScrollConfig:   apex.Config.ScrollConfig,
 		UnichainConfig: apex.Config.UnichainConfig,
 		SolanaConfig:   apex.Config.SolanaConfig,
+		BitcoinConfig:  apex.Config.BitcoinConfig,
 	})
 }
 
@@ -112,6 +126,7 @@ type apexUserWallets struct {
 	Scroll   *crypto.ECDSAKey
 	Unichain *crypto.ECDSAKey
 	Solana   *solanawallet.Wallet
+	Bitcoin  *btcfw.Wallet
 }
 
 type TestApexUser struct {
@@ -161,6 +176,10 @@ type TestApexUser struct {
 	HasSolanaWallet bool
 	SolanaWallet    *solanawallet.Wallet
 	SolanaAddress   string
+
+	HasBitcoinWallet bool
+	BitcoinWallet    *btcfw.Wallet
+	BitcoinAddress   string
 }
 
 func NewTestApexUser(
@@ -306,7 +325,24 @@ func NewTestApexUser(
 		solanaUserAddress = solanaWallet.PublicKey.String()
 	}
 
+	var (
+		bitcoinWallet      *btcfw.Wallet
+		bitcoinUserAddress string
+	)
+
+	if networks.IsBitcoinEnabled {
+		bitcoinWallet, err = btcfw.NewWallet(bitcoinNetworkOrDefault(networks))
+		if err != nil {
+			return nil, err
+		}
+
+		bitcoinUserAddress = bitcoinWallet.Address()
+	}
+
 	return &TestApexUser{
+		HasBitcoinWallet:  networks.IsBitcoinEnabled,
+		BitcoinWallet:     bitcoinWallet,
+		BitcoinAddress:    bitcoinUserAddress,
 		PrimeWallet:       primeWallet,
 		PrimeAddress:      primeUserAddress,
 		VectorWallet:      vectorWallet,
@@ -412,7 +448,15 @@ func NewExistingTestApexUser(
 		solanaUserAddress = wallets.Solana.PublicKey.String()
 	}
 
+	var bitcoinUserAddress string
+	if wallets.Bitcoin != nil && networks.IsBitcoinEnabled {
+		bitcoinUserAddress = wallets.Bitcoin.Address()
+	}
+
 	return &TestApexUser{
+		HasBitcoinWallet:  wallets.Bitcoin != nil,
+		BitcoinWallet:     wallets.Bitcoin,
+		BitcoinAddress:    bitcoinUserAddress,
 		PrimeWallet:       wallets.Prime,
 		PrimeAddress:      primeUserAddress,
 		VectorWallet:      wallets.Vector,
@@ -561,6 +605,12 @@ func (u *TestApexUser) GetAddress(chain ChainID) string {
 		}
 
 		return ""
+	case ChainIDBitcoin:
+		if u.HasBitcoinWallet {
+			return u.BitcoinAddress
+		}
+
+		return ""
 	}
 
 	return ""
@@ -676,6 +726,12 @@ func (u *TestApexUser) GetPrivateKey(chain ChainID) (string, error) {
 		}
 
 		return "", fmt.Errorf("user doesn't have a solana wallet")
+	case ChainIDBitcoin:
+		if u.HasBitcoinWallet {
+			return u.BitcoinWallet.PrivateKeyHex(), nil
+		}
+
+		return "", fmt.Errorf("user doesn't have a bitcoin wallet")
 	}
 
 	return "", nil
@@ -695,5 +751,14 @@ func (u *TestApexUser) HasWallet(chain ChainID) bool {
 		ChainIDScroll:   u.HasScrollWallet,
 		ChainIDUnichain: u.HasUnichainWallet,
 		ChainIDSolana:   u.HasSolanaWallet,
+		ChainIDBitcoin:  u.HasBitcoinWallet,
 	}[chain]
+}
+
+func bitcoinNetworkOrDefault(networks *ApexNetworkTypes) btccommon.Network {
+	if networks.BitcoinNetwork == "" {
+		return btccommon.NetworkRegtest
+	}
+
+	return networks.BitcoinNetwork
 }

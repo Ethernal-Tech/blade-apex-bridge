@@ -6,6 +6,7 @@ const (
 	DfmDecimals     = 6
 	WeiDecimals     = 18
 	LamportDecimals = 9
+	SatoshiDecimals = 8
 )
 
 func WeiToChainNativeTokenAmount(chainID string, weiAmount *big.Int) *big.Int {
@@ -96,6 +97,80 @@ func WeiToSolana(wei *big.Int) *big.Int {
 	base := big.NewInt(10)
 
 	return out.Div(out, base.Exp(base, big.NewInt(WeiDecimals), nil))
+}
+
+// SatToWei converts satoshis (8 decimals) to wei (18 decimals): 1 BTC = 10^8 sat = 10^18 wei.
+func SatToWei(sat *big.Int) *big.Int {
+	wei := new(big.Int).Set(sat)
+	base := big.NewInt(10)
+
+	return wei.Mul(wei, base.Exp(base, big.NewInt(WeiDecimals-SatoshiDecimals), nil))
+}
+
+// WeiToSat converts wei (18 decimals) to satoshis (8 decimals), rounding down.
+func WeiToSat(wei *big.Int) *big.Int {
+	sat := new(big.Int).Set(wei)
+	base := big.NewInt(10)
+
+	return sat.Div(sat, base.Exp(base, big.NewInt(WeiDecimals-SatoshiDecimals), nil))
+}
+
+// BtcToSat converts BTC (human unit) to satoshis: 1 BTC = 10^8 sat.
+func BtcToSat(btc *big.Int) *big.Int {
+	out := new(big.Int).Set(btc)
+	base := big.NewInt(10)
+
+	return out.Mul(out, base.Exp(base, big.NewInt(SatoshiDecimals), nil))
+}
+
+// SatToBtc converts satoshis to whole BTC, rounding down.
+func SatToBtc(sat *big.Int) *big.Int {
+	out := new(big.Int).Set(sat)
+	base := big.NewInt(10)
+
+	return out.Div(out, base.Exp(base, big.NewInt(SatoshiDecimals), nil))
+}
+
+// BtcToWei converts whole BTC to wei: 1 BTC = 10^18 wei.
+func BtcToWei(btc *big.Int) *big.Int {
+	return ApexToWei(btc)
+}
+
+// WeiToBtc converts wei to whole BTC, rounding down.
+func WeiToBtc(wei *big.Int) *big.Int {
+	out := new(big.Int).Set(wei)
+	base := big.NewInt(10)
+
+	return out.Div(out, base.Exp(base, big.NewInt(WeiDecimals), nil))
+}
+
+// WBTCDecimals returns the decimals of wBTC on a chain: Cardano chains count in dfm (6),
+// Solana in lamports (9) and EVM chains in wei (18). Bitcoin itself has 8 (satoshis).
+func WBTCDecimals(chainID string) uint8 {
+	switch {
+	case chainID == ChainIDBitcoin:
+		return SatoshiDecimals
+	case IsCardanoChain(chainID):
+		return DfmDecimals
+	case chainID == ChainIDSolana:
+		return LamportDecimals
+	default:
+		return WeiDecimals
+	}
+}
+
+// WeiToWBTCAmount converts a wei amount to the units of wBTC (or BTC) on the chain, see WBTCDecimals.
+func WeiToWBTCAmount(chainID string, wei *big.Int) *big.Int {
+	divisor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(WeiDecimals-WBTCDecimals(chainID))), nil)
+
+	return new(big.Int).Div(wei, divisor)
+}
+
+// WBTCAmountToWei converts an amount in the units of wBTC (or BTC) on the chain to wei.
+func WBTCAmountToWei(chainID string, amount *big.Int) *big.Int {
+	multiplier := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(WeiDecimals-WBTCDecimals(chainID))), nil)
+
+	return new(big.Int).Mul(amount, multiplier)
 }
 
 func WeiToDfm(wei *big.Int) *big.Int {

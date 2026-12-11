@@ -16,8 +16,11 @@ import (
 
 	"github.com/0xPolygon/polygon-edge/contracts"
 	"github.com/0xPolygon/polygon-edge/crypto"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/framework"
 	"github.com/0xPolygon/polygon-edge/helper/common"
+	btccommon "github.com/Ethernal-Tech/bitcoin-infrastructure/common"
+	btcwallet "github.com/Ethernal-Tech/bitcoin-infrastructure/wallet"
 	bn256 "github.com/Ethernal-Tech/bn256"
 	secretsCardano "github.com/Ethernal-Tech/cardano-infrastructure/secrets"
 	secretsHelper "github.com/Ethernal-Tech/cardano-infrastructure/secrets/helper"
@@ -141,12 +144,55 @@ func (cv *TestApexValidator) SolanaWalletCreate(chain ChainID) (string, error) {
 	return wallet.PublicKey.String(), nil
 }
 
+// BitcoinWalletCreate creates the batcher wallet of the validator for a Bitcoin chain: two BIP340
+// keys, one for the bridging multisig and one for the fee address. The keys are stored in the
+// validator's secrets manager. The command prints the x-only public keys only (never the private
+// keys) and they are returned.
+func (cv *TestApexValidator) BitcoinWalletCreate(chain ChainID) (btcfw.ValidatorKeys, error) {
+	args := []string{
+		walletCreateCommand,
+		chainFlag, chain,
+		validatorDataDirFlag, cv.server.DataDir(),
+		typeFlag, "batcher-bitcoin",
+	}
+
+	var outb bytes.Buffer
+
+	err := RunCommand(ResolveApexBridgeBinary(), args, io.MultiWriter(os.Stdout, &outb))
+	if err != nil {
+		return btcfw.ValidatorKeys{}, err
+	}
+
+	keyRe := regexp.MustCompile(`Verifying Key\s*=\s*([0-9a-fA-F]{64})`)
+
+	matches := keyRe.FindAllStringSubmatch(outb.String(), -1)
+	if len(matches) != 2 {
+		return btcfw.ValidatorKeys{}, fmt.Errorf("expected 2 bitcoin verifying keys in the output, found %d", len(matches))
+	}
+
+	payment, err := btcwallet.ParseXOnlyPubKeyHex(matches[0][1])
+	if err != nil {
+		return btcfw.ValidatorKeys{}, fmt.Errorf("multisig key: %w", err)
+	}
+
+	fee, err := btcwallet.ParseXOnlyPubKeyHex(matches[1][1])
+	if err != nil {
+		return btcfw.ValidatorKeys{}, fmt.Errorf("fee key: %w", err)
+	}
+
+	return btcfw.ValidatorKeys{Payment: payment, Fee: fee}, nil
+}
+
 func (cv *TestApexValidator) RelayerWalletCreate(chain ChainID) (string, error) {
 	args := []string{
 		walletCreateCommand,
 		chainFlag, chain,
 		validatorDataDirFlag, cv.GetRelayerDataDir(),
-		showPkFlag,
+	}
+
+	// bitcoin keys are never printed, so --show-pk is rejected for them
+	if chain != ChainIDBitcoin {
+		args = append(args, showPkFlag)
 	}
 
 	switch chain {
@@ -154,6 +200,9 @@ func (cv *TestApexValidator) RelayerWalletCreate(chain ChainID) (string, error) 
 		args = append(args, typeFlag, "relayer-cardano")
 	case ChainIDSolana:
 		args = append(args, typeFlag, "relayer-solana")
+	case ChainIDBitcoin:
+		// the relayer address depends on the network, so the network is mandatory
+		args = append(args, typeFlag, "relayer-bitcoin", "--btc-network", btccommon.NetworkRegtest.String())
 	}
 
 	var outb bytes.Buffer

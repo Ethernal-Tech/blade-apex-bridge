@@ -1,0 +1,755 @@
+package cardanofw
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/0xPolygon/polygon-edge/consensus/polybft/contractsapi"
+	"github.com/0xPolygon/polygon-edge/contracts"
+	"github.com/0xPolygon/polygon-edge/crypto"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/e2eindexer"
+	"github.com/0xPolygon/polygon-edge/txrelayer"
+	"github.com/0xPolygon/polygon-edge/types"
+	btccommon "github.com/Ethernal-Tech/bitcoin-infrastructure/common"
+	btcprovider "github.com/Ethernal-Tech/bitcoin-infrastructure/provider"
+	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
+	carsendtx "github.com/Ethernal-Tech/cardano-infrastructure/sendtx"
+	carwallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
+	solanawallet "github.com/Ethernal-Tech/solana-infrastructure/wallet"
+)
+
+const (
+	bitcoinBTCNodeAuthEnv = "APEX_E2E_BTC_NODE_AUTH"
+
+	defaultBitcoinPremineSats        = int64(100_000_000) // 1 BTC per user
+	defaultBitcoinAdminFundSats      = int64(1_000_000_000)
+	defaultBitcoinRelayerFundSats    = int64(10_000_000)
+	defaultBitcoinFeeAddrFundSats    = int64(100_000_000)
+	defaultBitcoinMaxFeeRateKvB      = int64(100_000) // 100 sat/vB
+	defaultBitcoinMaxBoostFeeSats    = int64(100_000)
+	defaultBitcoinConfirmationBlocks = uint(2)
+	defaultBitcoinFeeRateSatPerVB    = 2 // fixed, a fresh regtest chain has no fee estimate
+
+	// the bridge contract getter that returns the keys every validator registered for a chain
+	getValidatorsChainDataMethod = "getValidatorsChainData"
+)
+
+// ErrBitcoinNotSupportedUntilValidatorComponents is returned by what only works once the validator
+// components handle Bitcoin (AD-1278) and the test did not switch that on.
+var ErrBitcoinNotSupportedUntilValidatorComponents = errors.New(
+	"not supported until AD-1278: the validator components cannot bridge Bitcoin yet " +
+		"(enable with WithBitcoinInValidatorComponents)")
+
+// TestBitcoinChainConfig configures the local Bitcoin regtest chain of the e2e system.
+//
+// Amounts named ...Sats are in satoshis. The amounts that go to the bridge (MinBridgingFee,
+// MinOperationFee, FeeAddrBridging, InitialHotWalletAmount) are in wei like on every other chain:
+// 1 BTC = 10^8 satoshis = 10^18 wei, see SatToWei.
+type TestBitcoinChainConfig struct {
+	ChainID   string
+	IsEnabled bool
+
+	// InValidatorComponents is the single switch that puts Bitcoin into the validator components:
+	// the chain config for the oracle, batcher and relayer (generate-configs bitcoin-chain), the
+	// bitcoin directions and tokens in the directions config, wBTC on the other chains and the
+	// funding of the fee and relayer addresses.
+	//
+	// It is off because the validator components on apex-bridge feat/btc-integration cannot bridge
+	// Bitcoin before AD-1278 wires the Bitcoin oracle, batcher and relayer in. With the switch off
+	// the Bitcoin chain still runs next to the system, its validators' keys are registered on
+	// Blade and the bridging and fee addresses are derived, but no validator component sees it.
+	InValidatorComponents bool
+
+	Network btccommon.Network
+
+	// MineInterval is the interval of the background miner; zero means the test mines by hand.
+	MineInterval time.Duration
+	// ConfirmationBlockCount is the number of confirmations the oracle waits for. Lower it (for
+	// example to 2) to speed tests up; the production value is 6.
+	ConfirmationBlockCount uint
+
+	PreminesAddresses []string
+	PremineSats       int64
+	AdminFundSats     int64
+	RelayerFundSats   int64
+	FeeAddrFundSats   int64
+
+	InitialHotWalletAmount *big.Int // in wei
+	MinBridgingFee         *big.Int // in wei
+	MinBridgingAmount      *big.Int // in wei
+	MinOperationFee        *big.Int // in wei
+	FeeAddrBridging        *big.Int // in wei
+	CurrencyID             uint16
+
+	TreasuryAddress string
+
+	// the caps of the batcher and the relayer's boost, passed to generate-configs
+	MaxFeeRateSatPerKvB int64
+	MaxBoostFeeSats     int64
+
+	// DepositFeeRate is the fee rate in sat/vB of the deposits the framework builds. A fresh
+	// regtest chain has no fee estimate, so a rate must be given.
+	DepositFeeRate float64
+
+	// ExtraNodeArgs are added to the bitcoind command line.
+	ExtraNodeArgs []string
+}
+
+// NewBitcoinChainConfig returns the default configuration of the Bitcoin regtest chain.
+func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
+	return &TestBitcoinChainConfig{
+		ChainID:                ChainIDBitcoin,
+		IsEnabled:              enabled,
+		Network:                btccommon.NetworkRegtest,
+		MineInterval:           btcfw.DefaultMineInterval,
+		ConfirmationBlockCount: defaultBitcoinConfirmationBlocks,
+		PremineSats:            defaultBitcoinPremineSats,
+		AdminFundSats:          defaultBitcoinAdminFundSats,
+		RelayerFundSats:        defaultBitcoinRelayerFundSats,
+		FeeAddrFundSats:        defaultBitcoinFeeAddrFundSats,
+		InitialHotWalletAmount: big.NewInt(0),
+		MinBridgingFee:         SatToWei(big.NewInt(1_000)),
+		MinBridgingAmount:      SatToWei(big.NewInt(1_000)),
+		MinOperationFee:        big.NewInt(0),
+		FeeAddrBridging:        SatToWei(big.NewInt(10_000)),
+		CurrencyID:             BTCTokenID,
+		TreasuryAddress:        newBitcoinTreasuryAddress(btccommon.NetworkRegtest),
+		MaxFeeRateSatPerKvB:    defaultBitcoinMaxFeeRateKvB,
+		MaxBoostFeeSats:        defaultBitcoinMaxBoostFeeSats,
+		DepositFeeRate:         defaultBitcoinFeeRateSatPerVB,
+	}
+}
+
+// newBitcoinTreasuryAddress returns a valid address of the network whose key nobody keeps: the
+// treasury only has to be a valid address for generate-configs.
+func newBitcoinTreasuryAddress(network btccommon.Network) string {
+	treasury, err := btcfw.NewWallet(network)
+	if err != nil {
+		return ""
+	}
+
+	return treasury.Address()
+}
+
+// TestBitcoinChain is a Bitcoin regtest chain next to the Skyline system.
+type TestBitcoinChain struct {
+	config  *TestBitcoinChainConfig
+	node    *btcfw.Node
+	admin   *btcfw.Wallet
+	indexer e2eindexer.TxsExecutedComponent
+
+	mu            sync.Mutex
+	validatorKeys map[int]btcfw.ValidatorKeys
+	relayerAddr   string
+
+	bridgeURL      string
+	chainIDsConfig string
+	scripts        *btcfw.BridgeScripts
+	bridgeAddr     string
+	feeAddr        string
+}
+
+var _ ITestApexChain = (*TestBitcoinChain)(nil)
+
+// NewTestBitcoinChain returns the Bitcoin chain, or a dummy chain when Bitcoin is disabled.
+func NewTestBitcoinChain(config *TestBitcoinChainConfig) (ITestApexChain, error) {
+	if config == nil || !config.IsEnabled {
+		return NewTestApexChainDummy(nil), nil
+	}
+
+	admin, err := btcfw.NewWallet(config.Network)
+	if err != nil {
+		return nil, err
+	}
+
+	return &TestBitcoinChain{
+		config:        config,
+		admin:         admin,
+		indexer:       e2eindexer.NewTxsExecutedComponentDummy(),
+		validatorKeys: map[int]btcfw.ValidatorKeys{},
+	}, nil
+}
+
+// Node returns the regtest node. It is nil before RunChain.
+func (bc *TestBitcoinChain) Node() *btcfw.Node {
+	return bc.node
+}
+
+// Config returns the configuration of the chain.
+func (bc *TestBitcoinChain) Config() *TestBitcoinChainConfig {
+	return bc.config
+}
+
+// BridgingAddress returns the bridging address, set by CreateAddresses.
+func (bc *TestBitcoinChain) BridgingAddress() string {
+	return bc.bridgeAddr
+}
+
+// FeeAddress returns the fee address, set by CreateAddresses.
+func (bc *TestBitcoinChain) FeeAddress() string {
+	return bc.feeAddr
+}
+
+// BridgeScripts returns the bridging and the fee script, set by CreateAddresses.
+func (bc *TestBitcoinChain) BridgeScripts() *btcfw.BridgeScripts {
+	return bc.scripts
+}
+
+// LocalValidatorKeys returns the Bitcoin keys every validator created locally with wallet-create,
+// by validator ID.
+func (bc *TestBitcoinChain) LocalValidatorKeys() map[int]btcfw.ValidatorKeys {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
+	keys := make(map[int]btcfw.ValidatorKeys, len(bc.validatorKeys))
+	for id, k := range bc.validatorKeys {
+		keys[id] = k
+	}
+
+	return keys
+}
+
+// RegisteredValidatorKeys reads the Bitcoin keys of every validator stored on Blade, in the order
+// of the contract.
+func (bc *TestBitcoinChain) RegisteredValidatorKeys(bridgeURL string) ([]btcfw.ValidatorKeys, error) {
+	txRelayer, err := txrelayer.NewTxRelayer(txrelayer.WithIPAddress(bridgeURL))
+	if err != nil {
+		return nil, err
+	}
+
+	method := contractsapi.ApexBridgeContracts.Bridge.Abi.GetMethod(getValidatorsChainDataMethod)
+	if method == nil {
+		return nil, fmt.Errorf("bridge contract has no %s method", getValidatorsChainDataMethod)
+	}
+
+	input, err := method.Encode([]any{ChainIDToInt(ChainIDBitcoin)})
+	if err != nil {
+		return nil, err
+	}
+
+	response, err := txRelayer.Call(types.ZeroAddress, contracts.Bridge, input)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", getValidatorsChainDataMethod, err)
+	}
+
+	raw, err := hex.DecodeString(trim0x(response))
+	if err != nil {
+		return nil, err
+	}
+
+	decoded, err := method.Outputs.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	return decodeBitcoinValidatorKeys(decoded)
+}
+
+func decodeBitcoinValidatorKeys(decoded any) ([]btcfw.ValidatorKeys, error) {
+	out, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("unexpected output type %T", decoded)
+	}
+
+	var items []map[string]any
+
+	for _, v := range out { // a single, unnamed output
+		items, ok = v.([]map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("unexpected validators chain data type %T", v)
+		}
+	}
+
+	keys := make([]btcfw.ValidatorKeys, 0, len(items))
+
+	for i, item := range items {
+		slots, ok := item["key"].([4]*big.Int)
+		if !ok {
+			return nil, fmt.Errorf("validator %d: unexpected key type %T", i, item["key"])
+		}
+
+		k, err := btcfw.ValidatorKeysFromChainData(slots)
+		if err != nil {
+			return nil, fmt.Errorf("validator %d: %w", i, err)
+		}
+
+		keys = append(keys, k)
+	}
+
+	return keys, nil
+}
+
+// RunChain starts bitcoind -regtest on a free port, mines the coinbase maturity blocks and starts
+// the miner. The node and its data directory are removed when the test ends.
+func (bc *TestBitcoinChain) RunChain(t *testing.T) error {
+	t.Helper()
+
+	node, err := btcfw.StartNode(t, btcfw.NodeConfig{
+		MineInterval: bc.config.MineInterval,
+		ExtraArgs:    bc.config.ExtraNodeArgs,
+	})
+	if err != nil {
+		return err
+	}
+
+	bc.node = node
+
+	fmt.Printf("%s chain setup done: rpc = %s, datadir = %s\n", bc.config.ChainID, node.RPCURL(), node.DataDir())
+
+	return nil
+}
+
+// Stop stops the miner and bitcoind.
+func (bc *TestBitcoinChain) Stop() error {
+	if bc.node == nil {
+		return nil
+	}
+
+	return bc.node.Stop()
+}
+
+// CreateWallets creates the Bitcoin batcher keys of the validator (and the relayer key for the
+// validator that runs the relayer).
+func (bc *TestBitcoinChain) CreateWallets(validator *TestApexValidator) error {
+	keys, err := validator.BitcoinWalletCreate(bc.ChainID())
+	if err != nil {
+		return err
+	}
+
+	bc.mu.Lock()
+	bc.validatorKeys[validator.ID] = keys
+	bc.mu.Unlock()
+
+	if RunRelayerOnValidatorID == validator.ID {
+		relayerAddr, err := validator.RelayerWalletCreate(bc.ChainID())
+		if err != nil {
+			return err
+		}
+
+		bc.mu.Lock()
+		bc.relayerAddr = relayerAddr
+		bc.mu.Unlock()
+	}
+
+	return nil
+}
+
+// CreateAddresses reads the keys of every validator from Blade and derives the bridging and the
+// fee address from them, the way the batcher does.
+func (bc *TestBitcoinChain) CreateAddresses(_ *crypto.ECDSAKey, bridgeURL, chainIDsConfig string) error {
+	bc.bridgeURL = bridgeURL
+	bc.chainIDsConfig = chainIDsConfig
+
+	keys, err := bc.RegisteredValidatorKeys(bridgeURL)
+	if err != nil {
+		return fmt.Errorf("read validators bitcoin keys: %w", err)
+	}
+
+	scripts, err := btcfw.DeriveBridgeScripts(keys)
+	if err != nil {
+		return err
+	}
+
+	bridgeAddr, feeAddr, err := scripts.Addresses(bc.config.Network)
+	if err != nil {
+		return err
+	}
+
+	bc.scripts, bc.bridgeAddr, bc.feeAddr = scripts, bridgeAddr, feeAddr
+
+	return nil
+}
+
+// FundWallets funds the premine addresses of the users and the admin on regtest. When Bitcoin is
+// in the validator components it also funds the fee address and the relayer address.
+func (bc *TestBitcoinChain) FundWallets(ctx context.Context) error {
+	fund := func(addr string, sats int64) error {
+		if addr == "" || sats <= 0 {
+			return nil
+		}
+
+		_, err := bc.node.Fund(ctx, addr, sats)
+
+		return err
+	}
+
+	if err := fund(bc.admin.Address(), bc.config.AdminFundSats); err != nil {
+		return fmt.Errorf("fund admin: %w", err)
+	}
+
+	for _, addr := range bc.config.PreminesAddresses {
+		if err := fund(addr, bc.config.PremineSats); err != nil {
+			return fmt.Errorf("fund premine %s: %w", addr, err)
+		}
+	}
+
+	if !bc.config.InValidatorComponents {
+		return nil
+	}
+
+	if err := fund(bc.feeAddr, bc.config.FeeAddrFundSats); err != nil {
+		return fmt.Errorf("fund fee address: %w", err)
+	}
+
+	if err := fund(bc.relayerAddr, bc.config.RelayerFundSats); err != nil {
+		return fmt.Errorf("fund relayer: %w", err)
+	}
+
+	return nil
+}
+
+// RegisterChain registers the validator's Bitcoin keys on Blade with register-chain --type 3.
+func (bc *TestBitcoinChain) RegisterChain(validator *TestApexValidator) error {
+	return validator.RegisterChain(
+		bc.ChainID(), new(big.Int).Set(bc.config.InitialHotWalletAmount), big.NewInt(0), ChainTypeBitcoin)
+}
+
+// InitContracts does nothing: Bitcoin needs no contract on the chain itself.
+func (bc *TestBitcoinChain) InitContracts(_ context.Context, _ *crypto.ECDSAKey, _, _ string) error {
+	return nil
+}
+
+// GenerateChainConfigs writes the Bitcoin chain into the validator components and relayer configs
+// of the validator, with generate-configs bitcoin-chain. It does so only when the Bitcoin chain is in the
+// validator components (InValidatorComponents); until AD-1278 the validator components do not
+// get a Bitcoin chain.
+func (bc *TestBitcoinChain) GenerateChainConfigs(_ int, validator *TestApexValidator) error {
+	if !bc.config.InValidatorComponents {
+		return nil
+	}
+
+	dbsPath := filepath.Join(validator.dataDirPath, BridgingDBsDir)
+
+	args := []string{
+		generateConfigsCommand, "bitcoin-chain",
+		chainIDFlag, bc.ChainID(),
+		"--btc-node-url", bc.node.RPCURL(),
+		// the credentials are passed through the environment, not the command line
+		"--btc-node-auth", "env:" + bitcoinBTCNodeAuthEnv,
+		"--btc-network", bc.config.Network.String(),
+		"--btc-confirmations", strconv.FormatUint(uint64(bc.config.ConfirmationBlockCount), 10),
+		"--btc-max-fee-rate", strconv.FormatInt(bc.config.MaxFeeRateSatPerKvB, 10),
+		"--btc-max-boost-fee-sats", strconv.FormatInt(bc.config.MaxBoostFeeSats, 10),
+		"--btc-min-fee-for-bridging", WeiToSat(bc.config.MinBridgingFee).String(),
+		"--btc-fee-addr-bridging-amount", WeiToSat(bc.config.FeeAddrBridging).String(),
+		treasuryAddressFlag, bc.config.TreasuryAddress,
+		outputDirFlag, validator.GetBridgingConfigsDir(),
+		outputValidatorComponentsFileNameFlag, ValidatorComponentsConfigFileName,
+		outputRelayerFileNameFlag, RelayerConfigFileName,
+		dbsPathFlag, dbsPath,
+		relayerDataDirFlag, validator.GetRelayerDataDir(),
+	}
+
+	return RunCommand(ResolveApexBridgeBinary(), args, os.Stdout, bitcoinBTCNodeAuthEnv+"="+bc.node.RPCAuth())
+}
+
+// PopulateApexSystem copies the chain info into the system.
+func (bc *TestBitcoinChain) PopulateApexSystem(t *testing.T, apexSystem *ApexSystem) error {
+	t.Helper()
+
+	apexSystem.BitcoinInfo.RelayerAddress = bc.relayerAddr
+	apexSystem.BitcoinInfo.JSONRPCAddr = bc.node.RPCURL()
+	apexSystem.BitcoinInfo.BridgingAddress = bc.bridgeAddr
+	apexSystem.BitcoinInfo.FeeAddress = bc.feeAddr
+
+	return nil
+}
+
+// UpdateTxSendChainConfiguration does nothing: Bitcoin deposits are built with the Bitcoin sendtx
+// library, not with the Cardano one.
+func (bc *TestBitcoinChain) UpdateTxSendChainConfiguration(_ map[string]carsendtx.ChainConfig) {}
+
+// DeployMintingContract does nothing: BTC is the locked and unlocked currency of the Bitcoin
+// chain, and wBTC is minted on the other chains.
+func (bc *TestBitcoinChain) DeployMintingContract(_ context.Context, _ string) error {
+	return nil
+}
+
+// ChainID returns "bitcoin".
+func (bc *TestBitcoinChain) ChainID() string {
+	return bc.config.ChainID
+}
+
+// GetAddressBalance returns the BTC balance of the address in wei, under the currency key.
+func (bc *TestBitcoinChain) GetAddressBalance(ctx context.Context, addr string) (map[string]*big.Int, error) {
+	utxos, err := bc.node.Provider().GetUtxos(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	total := new(big.Int)
+	for _, u := range utxos {
+		total.Add(total, big.NewInt(u.Value))
+	}
+
+	return map[string]*big.Int{carwallet.AdaTokenName: SatToWei(total)}, nil
+}
+
+// GetAddressBalanceWithTokenName is not supported: BTC is the only token on Bitcoin.
+func (bc *TestBitcoinChain) GetAddressBalanceWithTokenName(
+	_ context.Context, _ string, tokenName string,
+) (map[string]*big.Int, error) {
+	return nil, fmt.Errorf("bitcoin has no token %q, BTC is the only token", tokenName)
+}
+
+// BridgingRequest sends a deposit with a SKY note from the sender to the bridging address and
+// returns the txid. The deposit has one receiver. It is built with the bitcoin-infrastructure
+// sendtx library and broadcast through the node; mining it is left to the miner or the test.
+func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (string, error) {
+	if bc.bridgeAddr == "" {
+		return "", errors.New("bitcoin bridging address is not derived yet")
+	}
+
+	if len(params.Receivers) != 1 {
+		return "", errors.New("a bitcoin deposit has exactly one receiver")
+	}
+
+	sender, err := btcfw.NewWalletFromHex(params.PrivateKey, bc.config.Network)
+	if err != nil {
+		return "", err
+	}
+
+	var (
+		receiverAddr string
+		amount       ReceiverAmount
+	)
+
+	for receiverAddr, amount = range params.Receivers {
+	}
+
+	receiver, err := bitcoinNoteReceiver(params.DestChainID, receiverAddr)
+	if err != nil {
+		return "", err
+	}
+
+	operationFee := uint64(0)
+	if params.OperationFee != nil {
+		operationFee = WeiToSat(params.OperationFee).Uint64()
+	}
+
+	ctx := params.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	tx, err := btcsendtx.CreateBridgingTx(ctx, bc.node.Provider(), btcsendtx.BridgingTxDto{
+		Network:          bc.config.Network,
+		SenderAddr:       sender.Address(),
+		SenderTaprootKey: sender.InternalKey(),
+		BridgeAddr:       bc.bridgeAddr,
+		DstChainID:       ChainIDToInt(params.DestChainID),
+		Receiver:         receiver,
+		Amount:           WeiToSat(amount.Amount).Uint64(),
+		BridgingFee:      WeiToSat(params.FeeAmount).Uint64(),
+		OperationFee:     operationFee,
+		FeeRate:          btcprovider.FeeRate(bc.config.DepositFeeRate),
+	})
+	if err != nil {
+		return "", fmt.Errorf("create deposit: %w", err)
+	}
+
+	signed, err := sender.SignPSBT(tx.Packet)
+	if err != nil {
+		return "", err
+	}
+
+	txid, err := bc.node.Provider().Broadcast(ctx, signed)
+	if err != nil {
+		return "", fmt.Errorf("broadcast deposit: %w", err)
+	}
+
+	return txid.String(), nil
+}
+
+// bitcoinNoteReceiver encodes the receiver address for the SKY note by the type of the destination.
+func bitcoinNoteReceiver(dstChain ChainID, addr string) (btcsendtx.Receiver, error) {
+	switch {
+	case IsCardanoChain(dstChain):
+		cardanoAddr, err := carwallet.NewCardanoAddressFromString(addr)
+		if err != nil {
+			return btcsendtx.Receiver{}, err
+		}
+
+		return btcsendtx.Receiver{Encoding: btcsendtx.EncodingCardano, Bytes: cardanoAddr.GetBytes()}, nil
+	case IsEVMChain(dstChain):
+		raw, err := hex.DecodeString(trim0x(addr))
+		if err != nil {
+			return btcsendtx.Receiver{}, err
+		}
+
+		return btcsendtx.Receiver{Encoding: btcsendtx.EncodingEVM, Bytes: raw}, nil
+	case dstChain == ChainIDSolana:
+		pub, err := solanawallet.PublicKeyFromAddress(addr)
+		if err != nil {
+			return btcsendtx.Receiver{}, err
+		}
+
+		return btcsendtx.Receiver{Encoding: btcsendtx.EncodingSolana, Bytes: pub.Bytes()}, nil
+	default:
+		return btcsendtx.Receiver{}, fmt.Errorf("unsupported destination chain %s for a bitcoin deposit", dstChain)
+	}
+}
+
+// SendTx sends a plain transfer from the key's address to the receivers. The metadata, when it is
+// not empty, goes into an OP_RETURN output. The amounts are in wei.
+func (bc *TestBitcoinChain) SendTx(
+	ctx context.Context, privateKey string, metadata []byte, receivers []GenericTxReceiver, _ uint64,
+) (string, error) {
+	sender, err := btcfw.NewWalletFromHex(privateKey, bc.config.Network)
+	if err != nil {
+		return "", err
+	}
+
+	payees := make([]btcsendtx.SendReceiver, 0, len(receivers))
+	for _, r := range receivers {
+		payees = append(payees, btcsendtx.SendReceiver{Addr: r.Addr, Amount: WeiToSat(r.Amount).Uint64()})
+	}
+
+	tx, err := btcsendtx.CreateSendTx(ctx, bc.node.Provider(), btcsendtx.SendTxDto{
+		Network:          bc.config.Network,
+		SenderAddr:       sender.Address(),
+		SenderTaprootKey: sender.InternalKey(),
+		Receivers:        payees,
+		Data:             metadata,
+		FeeRate:          btcprovider.FeeRate(bc.config.DepositFeeRate),
+	})
+	if err != nil {
+		return "", err
+	}
+
+	signed, err := sender.SignPSBT(tx.Packet)
+	if err != nil {
+		return "", err
+	}
+
+	txid, err := bc.node.Provider().Broadcast(ctx, signed)
+	if err != nil {
+		return "", err
+	}
+
+	return txid.String(), nil
+}
+
+// GetHotWalletAddresses returns the bridging address.
+func (bc *TestBitcoinChain) GetHotWalletAddresses() []string {
+	return []string{bc.bridgeAddr}
+}
+
+// GetAdminPrivateKey returns the key of the admin wallet (regtest only), funded by FundWallets.
+func (bc *TestBitcoinChain) GetAdminPrivateKey() (string, error) {
+	return bc.admin.PrivateKeyHex(), nil
+}
+
+// GetBridgingFee returns the bridging fee unchanged: unlike Cardano, Bitcoin has no minimum UTXO
+// value that would change it.
+func (bc *TestBitcoinChain) GetBridgingFee(
+	_ context.Context, _ string, _ []carsendtx.BridgingTxReceiver, bridgingFee *big.Int, _ *big.Int, _ string,
+) (*big.Int, error) {
+	return bridgingFee, nil
+}
+
+// CreateMetadata returns nothing: a Bitcoin deposit carries a SKY note, not Cardano metadata.
+func (bc *TestBitcoinChain) CreateMetadata(
+	_ string, _ string, _ []carsendtx.BridgingTxReceiver, _ *big.Int, _ *big.Int,
+) ([]byte, error) {
+	return nil, nil
+}
+
+// bitcoinServer adapts the Bitcoin node to ITestApexChainServer.
+type bitcoinServer struct {
+	node *btcfw.Node
+}
+
+func (s *bitcoinServer) Stop(_ ...bool) error {
+	return s.node.Stop()
+}
+
+func (s *bitcoinServer) Start() error {
+	return errors.New("restarting the bitcoin node is not supported")
+}
+
+// GetServerMust returns the node as the chain server. Only index 0 exists.
+func (bc *TestBitcoinChain) GetServerMust(t *testing.T, indx int) ITestApexChainServer {
+	t.Helper()
+
+	if bc.node == nil || indx != 0 {
+		t.Fatalf("bitcoin chain has one server (index 0) once running, requested %d", indx)
+	}
+
+	return &bitcoinServer{node: bc.node}
+}
+
+// GetIndexer returns the dummy indexer: Bitcoin blocks are not indexed by the e2e framework.
+func (bc *TestBitcoinChain) GetIndexer() e2eindexer.TxsExecutedComponent {
+	return bc.indexer
+}
+
+// GetExistingStakePools returns nothing: Bitcoin has no stake pools.
+func (bc *TestBitcoinChain) GetExistingStakePools(t *testing.T, _ context.Context) []string {
+	t.Helper()
+
+	return []string{}
+}
+
+// GetBridgingStakeAddressInfo returns an empty result: Bitcoin has no stake addresses.
+func (bc *TestBitcoinChain) GetBridgingStakeAddressInfo(
+	t *testing.T, _ context.Context, _ uint8, _ bool,
+) (carwallet.QueryStakeAddressInfo, error) {
+	t.Helper()
+
+	return carwallet.QueryStakeAddressInfo{}, nil
+}
+
+// GetAddressToBridgeTo returns the bridging address.
+func (bc *TestBitcoinChain) GetAddressToBridgeTo(_ context.Context, _ bool) (string, error) {
+	return bc.bridgeAddr, nil
+}
+
+// GetMintableTokens returns nothing: wBTC is minted on the other chains, not on Bitcoin.
+func (bc *TestBitcoinChain) GetMintableTokens() map[uint16]string {
+	return map[uint16]string{}
+}
+
+// GetCardanoScriptInfo returns an empty value: Bitcoin has no Cardano script.
+func (bc *TestBitcoinChain) GetCardanoScriptInfo() *CardanoScriptInfo {
+	return &CardanoScriptInfo{}
+}
+
+// GetRelayerAddress returns the address of the relayer's boost wallet.
+func (bc *TestBitcoinChain) GetRelayerAddress() string {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
+	return bc.relayerAddr
+}
+
+// GetCustodialAddress returns nothing: Bitcoin has no custodial address.
+func (bc *TestBitcoinChain) GetCustodialAddress() string {
+	return ""
+}
+
+// SetCustodialNFT does nothing: Bitcoin has no custodial NFT.
+func (bc *TestBitcoinChain) SetCustodialNFT(_ carwallet.Token) {}
+
+// GetTreasuryAddress returns the treasury address.
+func (bc *TestBitcoinChain) GetTreasuryAddress() string {
+	return bc.config.TreasuryAddress
+}
+
+func trim0x(s string) string {
+	if len(s) >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+		return s[2:]
+	}
+
+	return s
+}

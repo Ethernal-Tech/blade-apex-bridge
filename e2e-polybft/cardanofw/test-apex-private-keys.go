@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/0xPolygon/polygon-edge/crypto"
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
+	btccommon "github.com/Ethernal-Tech/bitcoin-infrastructure/common"
 	wallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	solanawallet "github.com/Ethernal-Tech/solana-infrastructure/wallet"
 )
@@ -25,6 +27,8 @@ type ApexPrivateKeys struct {
 	ScrollPrivateKey                string `json:"scrollPK"`
 	UnichainPrivateKey              string `json:"unichainPK"`
 	SolanaPrivateKey                string `json:"solanaPK"`
+	// BitcoinPrivateKey is the hex of a 32 byte secp256k1 key. Regtest and testnet only.
+	BitcoinPrivateKey string `json:"bitcoinPK"`
 }
 
 func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
@@ -38,6 +42,7 @@ func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
 		vector, cardano                                                   *wallet.Wallet
 		nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain *crypto.ECDSAKey
 		solana                                                            *solanawallet.Wallet
+		bitcoin                                                           *btcfw.Wallet
 	)
 
 	if len(keys.VectorPaymentSigningKeyCborHex) > 0 {
@@ -118,7 +123,15 @@ func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
 		}
 	}
 
+	if len(keys.BitcoinPrivateKey) > 0 {
+		bitcoin, err = btcfw.NewWalletFromHex(keys.BitcoinPrivateKey, btccommon.NetworkRegtest)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &apexUserWallets{
+		Bitcoin:  bitcoin,
 		Prime:    prime,
 		Vector:   vector,
 		Nexus:    nexus,

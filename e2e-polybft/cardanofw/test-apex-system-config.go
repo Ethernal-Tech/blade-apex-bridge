@@ -3,6 +3,7 @@ package cardanofw
 import (
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	"github.com/0xPolygon/polygon-edge/types"
 )
@@ -23,11 +24,13 @@ const (
 	ChainIDScroll   ChainID = "scroll"
 	ChainIDUnichain ChainID = "unichain"
 	ChainIDSolana   ChainID = "solana"
+	ChainIDBitcoin  ChainID = "bitcoin"
 
 	ChainIDCardano ChainID = "cardano"
 
 	ChainTypeCardanoStr = "cardano"
 	ChainTypeEVMStr     = "evm"
+	ChainTypeBitcoinStr = "bitcoin"
 
 	RunRelayerOnValidatorID = 1
 
@@ -72,6 +75,11 @@ const (
 	VSTokenID    uint16 = 34
 	NSTokenID    uint16 = 35
 	VS1TokenID   uint16 = 36
+
+	// BTCTokenID is the currency of the Bitcoin chain (locked and unlocked there), WBTCTokenID the
+	// wrapped BTC minted on the other chains.
+	BTCTokenID  uint16 = 40
+	WBTCTokenID uint16 = 41
 )
 
 // Human readable token names
@@ -108,6 +116,12 @@ const (
 	NSTokenName      = "NS"
 	VS1TokenName     = "VS1"
 	WSOLMintAddress  = "So11111111111111111111111111111111111111112"
+	BTCTokenName     = "BTC"
+	WBTCTokenName    = "wBTC"
+
+	// BitcoinCurrencyChainSpecific is the ChainSpecific value of the BTC currency token in the
+	// direction config; it is the name apex-bridge's bitcointx.CurrencyTokenName fixes.
+	BitcoinCurrencyChainSpecific = "btc"
 )
 
 type ApexSystemConfig struct {
@@ -134,6 +148,10 @@ type ApexSystemConfig struct {
 	UnichainConfig *TestEVMChainConfig
 
 	SolanaConfig *TestSolanaChainConfig
+
+	// BitcoinConfig is the Bitcoin regtest chain. It is disabled by default, so the other tests
+	// do not change.
+	BitcoinConfig *TestBitcoinChainConfig
 
 	CustomOracleConfigHandler     CustomConfigHandler
 	CustomRelayerConfigHandler    CustomConfigHandler
@@ -303,6 +321,44 @@ func WithSolanaConfig(config *TestSolanaChainConfig) ApexSystemOptions {
 	}
 }
 
+func WithBitcoinConfig(config *TestBitcoinChainConfig) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.BitcoinConfig = config
+	}
+}
+
+func WithBitcoinEnabled(enabled bool) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.BitcoinConfig.IsEnabled = enabled
+	}
+}
+
+// WithBitcoinMineInterval sets the interval of the background regtest miner; zero turns the miner
+// off and the test mines every block itself.
+func WithBitcoinMineInterval(interval time.Duration) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.BitcoinConfig.MineInterval = interval
+	}
+}
+
+// WithBitcoinConfirmationBlockCount sets the number of confirmations the oracle waits for on the
+// Bitcoin chain (6 by default; lower it, for example to 2, to speed tests up).
+func WithBitcoinConfirmationBlockCount(count uint) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.BitcoinConfig.ConfirmationBlockCount = count
+	}
+}
+
+// WithBitcoinInValidatorComponents is the one switch that puts the Bitcoin chain into the
+// validator components: its chain config, the bitcoin directions and tokens, and wBTC on the other
+// chains. It is off by default because the validator components cannot bridge Bitcoin before
+// AD-1278, see TestBitcoinChainConfig.InValidatorComponents.
+func WithBitcoinInValidatorComponents(enabled bool) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.BitcoinConfig.InValidatorComponents = enabled
+	}
+}
+
 func WithCustomConfigHandlers(
 	callbackOracle, callbackRelayer, callbackDirections, callbackChainIDs CustomConfigHandler) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
@@ -354,6 +410,7 @@ func getDefaultApexSystemConfig() *ApexSystemConfig {
 		ScrollConfig:   NewScrollChainConfig(false),
 		UnichainConfig: NewUnichainChainConfig(false),
 		SolanaConfig:   NewSolanaChainConfig(false),
+		BitcoinConfig:  NewBitcoinChainConfig(false),
 
 		UserCnt: 10,
 	}
@@ -379,6 +436,7 @@ func getDefaultSkylineSystemConfig() *ApexSystemConfig {
 		ScrollConfig:   NewScrollChainConfig(false),
 		UnichainConfig: NewUnichainChainConfig(false),
 		SolanaConfig:   NewSolanaChainConfig(false),
+		BitcoinConfig:  NewBitcoinChainConfig(false),
 
 		UserCnt: 10,
 	}
@@ -429,6 +487,10 @@ func (asc *ApexSystemConfig) ServiceCount() int {
 	}
 
 	if asc.SolanaConfig.IsEnabled {
+		count++
+	}
+
+	if asc.BitcoinConfig != nil && asc.BitcoinConfig.IsEnabled {
 		count++
 	}
 
@@ -484,6 +546,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 		asc.SolanaConfig.PreminesAddresses = make([]string, 0, len(users))
 	}
 
+	if asc.BitcoinConfig != nil && len(asc.BitcoinConfig.PreminesAddresses) == 0 {
+		asc.BitcoinConfig.PreminesAddresses = make([]string, 0, len(users))
+	}
+
 	for _, user := range users {
 		asc.PrimeConfig.PreminesAddresses = append(asc.PrimeConfig.PreminesAddresses,
 			hex.EncodeToString(user.PrimeAddress.GetBytes()))
@@ -533,6 +599,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 		if user.HasSolanaWallet {
 			asc.SolanaConfig.PreminesAddresses = append(asc.SolanaConfig.PreminesAddresses, user.SolanaAddress)
 		}
+
+		if user.HasBitcoinWallet && asc.BitcoinConfig != nil {
+			asc.BitcoinConfig.PreminesAddresses = append(asc.BitcoinConfig.PreminesAddresses, user.BitcoinAddress)
+		}
 	}
 }
 
@@ -549,4 +619,45 @@ func (asc *ApexSystemConfig) GetTelemetryForValidatorIdx(idx int) string {
 
 func IsCardanoTypeChain(chainID ChainID) bool {
 	return chainID == ChainIDCardano || chainID == ChainIDPrime || chainID == ChainIDVector
+}
+
+// addWrappedBitcoin makes wBTC mintable on the other enabled chains. It does something only when
+// Bitcoin is in the validator components (AD-1278); otherwise no chain mints wBTC and the other
+// chains stay as they are.
+func (asc *ApexSystemConfig) addWrappedBitcoin() {
+	if asc.BitcoinConfig == nil || !asc.BitcoinConfig.IsEnabled || !asc.BitcoinConfig.InValidatorComponents {
+		return
+	}
+
+	for _, config := range []*TestCardanoChainConfig{asc.PrimeConfig, asc.VectorConfig, asc.CardanoConfig} {
+		if config == nil || !config.IsEnabled {
+			continue
+		}
+
+		if config.MintableTokens == nil {
+			config.MintableTokens = map[uint16]string{}
+		}
+
+		config.MintableTokens[WBTCTokenID] = WBTCTokenName
+		config.CustodialAddressGeneration = true
+		config.FundRelayerAmount = WeiToDfm(defaultFundTokenAmount).Uint64()
+	}
+
+	for _, config := range []*TestEVMChainConfig{
+		asc.NexusConfig, asc.PolygonConfig, asc.EthereumConfig, asc.KatanaConfig,
+		asc.SeiConfig, asc.ArbitrumConfig, asc.ScrollConfig, asc.UnichainConfig,
+	} {
+		if config != nil && config.IsEnabled {
+			config.MintTokens = append(config.MintTokens,
+				EVMTokenInfo{ID: WBTCTokenID, Name: WBTCTokenName, Symbol: WBTCTokenName})
+		}
+	}
+
+	if asc.SolanaConfig != nil && asc.SolanaConfig.IsEnabled {
+		if asc.SolanaConfig.MintableTokens == nil {
+			asc.SolanaConfig.MintableTokens = map[uint16]string{}
+		}
+
+		asc.SolanaConfig.MintableTokens[WBTCTokenID] = WBTCTokenName
+	}
 }

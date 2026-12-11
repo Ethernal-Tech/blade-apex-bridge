@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
 	"github.com/0xPolygon/polygon-edge/jsonrpc"
 	infracommon "github.com/Ethernal-Tech/cardano-infrastructure/common"
 	"github.com/Ethernal-Tech/cardano-infrastructure/wallet"
@@ -29,6 +30,7 @@ const (
 	ChainTypeCardano = iota
 	ChainTypeEVM
 	ChainTypeSolana
+	ChainTypeBitcoin
 
 	BatchStateFailedToExecute           = "FailedToExecuteOnDestination"
 	BatchStateIncludedInBatch           = "IncludedInBatch"
@@ -81,6 +83,7 @@ const (
 	confirmationTimeoutSecondsFlag        = "--confirmation-timeout-seconds"
 	commitmentFlag                        = "--commitment"
 	upgradeAuthorityKeyFlag               = "--upgrade-authority-key"
+	relayerDataDirFlag                    = "--relayer-data-dir"
 
 	genesisCommand         = "genesis"
 	generateConfigsCommand = "generate-configs"
@@ -172,6 +175,11 @@ func ResolveApexBridgeBinary() string {
 
 func ResolveBladeBinary() string {
 	return tryResolveFromEnv("BLADE_BINARY", "blade")
+}
+
+// ResolveBitcoindBinary returns the bitcoind binary: BITCOIND_BINARY or "bitcoind" from PATH.
+func ResolveBitcoindBinary() string {
+	return btcfw.ResolveBitcoindBinary()
 }
 
 func ResolveSPLTokenBinary() string {
@@ -696,6 +704,8 @@ func ChainIDToInt(chainID string) uint8 {
 		return 11
 	case ChainIDSolana:
 		return 12
+	case ChainIDBitcoin:
+		return 13
 	default:
 		return 0
 	}
@@ -967,6 +977,10 @@ func IsEVMChain(chain ChainID) bool {
 	return chain == ChainIDNexus || chain == ChainIDPolygon || chain == ChainIDEthereum ||
 		chain == ChainIDKatana || chain == ChainIDSei || chain == ChainIDArbitrum ||
 		chain == ChainIDScroll || chain == ChainIDUnichain
+}
+
+func IsBitcoinChain(chain ChainID) bool {
+	return chain == ChainIDBitcoin
 }
 
 func IsCardanoChain(chain ChainID) bool {
