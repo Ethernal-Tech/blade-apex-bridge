@@ -326,10 +326,11 @@ func Test_SkylineSolana_OneProgramInstructionPerTx(t *testing.T) {
 	})
 }
 
-// Test_SkylineSolana_ExpiredBatch checks that a signed batch the oracles declared failed can no longer be
-// executed. The signatures cover the payload, not the transaction, so anyone can submit a batch with a fresh
-// blockhash. Without the signed expiry slot the attacker could execute the failed batch next to the batch
-// that replaces it, and the victim would be paid twice.
+// Test_SkylineSolana_ExpiredBatch checks that a signed batch the oracles declared failed can no longer pay.
+// The signatures cover the payload, not the transaction, so anyone can submit a batch with a fresh blockhash.
+// Without the signed expiry slot the attacker could execute the failed batch next to the batch that replaces
+// it, and the victim would be paid twice. Like a batch past its TTL on the EVM gateway, the expired batch
+// lands without paying anything and uses up its batch id, so it cannot be submitted again.
 func Test_SkylineSolana_ExpiredBatch(t *testing.T) {
 	if cardanofw.ShouldSkipE2RRedundantTests() {
 		t.Skip()
@@ -362,11 +363,16 @@ func Test_SkylineSolana_ExpiredBatch(t *testing.T) {
 		ctx, env.attacker.SolanaWallet.PublicKey, signed.batch, signed.payload, signed.signaturePairs)
 	require.NoError(t, err)
 
-	sig, err := env.solanaChain.SendTopLevelInstructions(ctx, env.attacker.SolanaWallet.PrivateKey.String(),
-		solana.Hash{}, ed25519Ix, bridgeTxIx)
-	require.True(t, cardanofw.RejectedByBatchExpired(err), "tx %s: %v", sig, err)
+	attackerKey := env.attacker.SolanaWallet.PrivateKey.String()
+
+	sig, err := env.solanaChain.SendTopLevelInstructions(ctx, attackerKey, solana.Hash{}, ed25519Ix, bridgeTxIx)
+	require.NoError(t, err, "tx %s", sig)
 
 	require.Equal(t, signed.victimPrev, env.balanceOf(t, env.victim, cardanofw.ChainIDSolana, env.batchTokens.DstTokenName))
+
+	// the expired batch used up its batch id, so it cannot be submitted again
+	sig, err = env.solanaChain.SendTopLevelInstructions(ctx, attackerKey, solana.Hash{}, ed25519Ix, bridgeTxIx)
+	require.True(t, cardanofw.RejectedByInvalidBatchID(err), "tx %s: %v", sig, err)
 
 	// the relayer executes the new batch: the victim is paid exactly once
 	require.NoError(t, restartRelayer())

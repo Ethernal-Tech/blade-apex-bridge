@@ -503,9 +503,9 @@ func findInstruction(instructions []solana.Instruction, programID solana.PublicK
 // than one top-level skyline instruction. Only one skyline event may share a transaction signature.
 const SkylineMultipleProgramInstructionsError = "MultipleProgramInstructions"
 
-// SkylineBatchExpiredError is the skyline program error raised when a batch runs after its signed expiry
-// slot.
-const SkylineBatchExpiredError = "BatchExpired"
+// SkylineInvalidBatchIDError is the skyline program error raised when a batch id is not above the last
+// executed one.
+const SkylineInvalidBatchIDError = "InvalidBatchId"
 
 // SendTopLevelInstructions sends the instructions as one v1 transaction signed and paid by the wallet, with
 // preflight skipped so a failing transaction still lands on chain. A zero blockhash means the latest one.
@@ -584,12 +584,12 @@ func (a *ApexSystem) WaitForExecutableBatch(
 	}
 }
 
-// RejectedByBatchExpired reports whether err is a transaction that failed on chain with the skyline
-// BatchExpired error.
-func RejectedByBatchExpired(err error) bool {
+// RejectedByInvalidBatchID reports whether err is a transaction that failed on chain with the skyline
+// InvalidBatchId error.
+func RejectedByInvalidBatchID(err error) bool {
 	var failed *TransactionFailedError
 
-	return errors.As(err, &failed) && failed.HasLog(SkylineBatchExpiredError)
+	return errors.As(err, &failed) && failed.HasLog(SkylineInvalidBatchIDError)
 }
 
 // RejectedByMultipleProgramInstructions reports whether err is a transaction that failed on chain with the
