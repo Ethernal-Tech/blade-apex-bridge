@@ -6,6 +6,7 @@ const (
 	DfmDecimals     = 6
 	WeiDecimals     = 18
 	LamportDecimals = 9
+	SatoshiDecimals = 8
 )
 
 func WeiToChainNativeTokenAmount(chainID string, weiAmount *big.Int) *big.Int {
@@ -96,6 +97,37 @@ func WeiToSolana(wei *big.Int) *big.Int {
 	base := big.NewInt(10)
 
 	return out.Div(out, base.Exp(base, big.NewInt(WeiDecimals), nil))
+}
+
+// SatToWei converts satoshis (8 decimals) to wei (18 decimals): 1 BTC = 10^8 sat = 10^18 wei.
+func SatToWei(sat *big.Int) *big.Int {
+	wei := new(big.Int).Set(sat)
+	base := big.NewInt(10)
+
+	return wei.Mul(wei, base.Exp(base, big.NewInt(WeiDecimals-SatoshiDecimals), nil))
+}
+
+// WeiToSat converts wei (18 decimals) to satoshis (8 decimals), rounding down.
+func WeiToSat(wei *big.Int) *big.Int {
+	sat := new(big.Int).Set(wei)
+	base := big.NewInt(10)
+
+	return sat.Div(sat, base.Exp(base, big.NewInt(WeiDecimals-SatoshiDecimals), nil))
+}
+
+// WBTCDecimals returns the decimals of wBTC on a chain: Cardano chains count in dfm (6),
+// Solana in lamports (9) and EVM chains in wei (18). Bitcoin itself has 8 (satoshis).
+func WBTCDecimals(chainID string) uint8 {
+	switch {
+	case chainID == ChainIDBitcoin:
+		return SatoshiDecimals
+	case IsCardanoChain(chainID):
+		return DfmDecimals
+	case chainID == ChainIDSolana:
+		return LamportDecimals
+	default:
+		return WeiDecimals
+	}
 }
 
 func WeiToDfm(wei *big.Int) *big.Int {

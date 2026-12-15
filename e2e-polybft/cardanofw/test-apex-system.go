@@ -81,6 +81,9 @@ type ChainIDConfig struct {
 	ChainID    string `json:"chainID"`
 	ChainIDNum uint8  `json:"chainIDNum"`
 	ChainType  string `json:"chainType,omitempty"`
+	// BitcoinNetwork is required by apex-bridge for chains of type bitcoin (mainnet, testnet4,
+	// signet or regtest).
+	BitcoinNetwork string `json:"bitcoinNetwork,omitempty"`
 }
 
 func (ci *CardanoChainInfo) GetTxProvider() (cardanowallet.ITxProvider, error) {
@@ -117,6 +120,18 @@ type SolanaChainInfo struct {
 	ProgramID      string
 }
 
+type BitcoinChainInfo struct {
+	DestChain map[ChainID][]Direction
+	Tokens    map[uint16]Token
+	// RelayerAddress is the address of the relayer's boost wallet.
+	RelayerAddress string
+	// JSONRPCAddr is the RPC URL of the regtest bitcoind.
+	JSONRPCAddr string
+	// BridgingAddress and FeeAddress are derived from the keys the validators registered on Blade.
+	BridgingAddress string
+	FeeAddress      string
+}
+
 type ApexSystem struct {
 	BridgeCluster   *framework.TestCluster
 	Config          *ApexSystemConfig
@@ -140,6 +155,7 @@ type ApexSystem struct {
 	ScrollInfo   EVMChainInfo
 	UnichainInfo EVMChainInfo
 	SolanaInfo   SolanaChainInfo
+	BitcoinInfo  BitcoinChainInfo
 
 	EcosystemTokens map[uint16]string
 
@@ -240,6 +256,9 @@ func NewSkylineSystem(
 	config.ScrollConfig.MinOperationFee = DefaultMinOperationFee
 	config.UnichainConfig.MinOperationFee = DefaultMinOperationFee
 
+	// wBTC has to be configured on the other chains before they are created
+	config.addWrappedBitcoin()
+
 	users := make([]*TestApexUser, config.UserCnt)
 
 	var err error
@@ -251,6 +270,7 @@ func NewSkylineSystem(
 				NexusConfig: config.NexusConfig, PolygonConfig: config.PolygonConfig, SolanaConfig: config.SolanaConfig,
 				EthereumConfig: config.EthereumConfig, KatanaConfig: config.KatanaConfig, SeiConfig: config.SeiConfig,
 				ArbitrumConfig: config.ArbitrumConfig, ScrollConfig: config.ScrollConfig, UnichainConfig: config.UnichainConfig,
+				BitcoinConfig: config.BitcoinConfig,
 			}),
 		)
 		if err != nil {
@@ -303,6 +323,11 @@ func NewSkylineSystem(
 		return nil, fmt.Errorf("failed to create solana chain: %w", err)
 	}
 
+	bitcoin, err := NewTestBitcoinChain(config.BitcoinConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create bitcoin chain: %w", err)
+	}
+
 	apex := &ApexSystem{
 		Config:            config,
 		Users:             users,
@@ -312,7 +337,7 @@ func NewSkylineSystem(
 			NewTestCardanoChain(config.PrimeConfig),
 			NewTestCardanoChain(config.VectorConfig),
 			NewTestCardanoChain(config.CardanoConfig),
-			nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain, solana,
+			nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain, solana, bitcoin,
 		},
 		IsSkyline: true,
 	}
@@ -1075,6 +1100,10 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 				a.EcosystemTokens[NSTokenID] = NSTokenName
 			}
 		}
+
+		if a.isBitcoinInValidatorComponents() {
+			a.addBitcoinDirections()
+		}
 	} else {
 		require.NotNil(t, a.PrimeInfo.GenesisWallet)
 		require.NotNil(t, a.VectorInfo.GenesisWallet)
@@ -1283,6 +1312,12 @@ func (a *ApexSystem) InitTxSendChainConfiguration() {
 		}
 	}
 
+	if a.Config.BitcoinConfig != nil && a.Config.BitcoinConfig.IsEnabled {
+		txSenderChainConfigs[ChainIDBitcoin] = sendtx.ChainConfig{
+			DefaultMinFeeForBridging: WeiToDfm(a.Config.BitcoinConfig.MinBridgingFee).Uint64(),
+		}
+	}
+
 	// set txSenderChainConfigs configuration for each chain
 	for _, chain := range a.chains {
 		chain.UpdateTxSendChainConfiguration(txSenderChainConfigs)
@@ -1460,7 +1495,13 @@ func (a *ApexSystem) loadChainIDsConfigFile() (*ChainIDsConfigFile, error) {
 			(isEvmEnabled(a.Config.ScrollConfig) && chainIDConfig.ChainID == ChainIDScroll) ||
 			(isEvmEnabled(a.Config.UnichainConfig) && chainIDConfig.ChainID == ChainIDUnichain) ||
 			((a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled) && chainIDConfig.ChainID == ChainIDSolana) ||
+			((a.Config.BitcoinConfig != nil && a.Config.BitcoinConfig.IsEnabled) && chainIDConfig.ChainID == ChainIDBitcoin) ||
 			(chainIDConfig.ChainID == ChainIDPrime) || (chainIDConfig.ChainID == ChainIDVector) {
+			if chainIDConfig.ChainID == ChainIDBitcoin {
+				// apex-bridge needs the network of a bitcoin chain to validate the file
+				chainIDConfig.BitcoinNetwork = a.Config.BitcoinConfig.Network.String()
+			}
+
 			chainConfigs = append(chainConfigs, chainIDConfig)
 		}
 	}
@@ -1524,6 +1565,14 @@ func (a *ApexSystem) generateDirectionsConfigFile() *DirectionConfigFile {
 			DestinationChain:                      a.SolanaInfo.DestChain,
 			Tokens:                                a.SolanaInfo.Tokens,
 			AlwaysTrackCurrencyAndWrappedCurrency: false, // true
+		}
+	}
+
+	if a.isBitcoinInValidatorComponents() {
+		directionConfigFile.Directions[ChainIDBitcoin] = DirectionConfig{
+			DestinationChain:                      a.BitcoinInfo.DestChain,
+			Tokens:                                a.BitcoinInfo.Tokens,
+			AlwaysTrackCurrencyAndWrappedCurrency: false,
 		}
 	}
 
@@ -2363,15 +2412,20 @@ func (a *ApexSystem) SubmitBridgingRequest(
 		return "", fmt.Errorf("source and destination chains are equal")
 	}
 
+	if (IsBitcoinChain(data.SourceChain) || IsBitcoinChain(data.DestinationChain)) &&
+		!a.isBitcoinInValidatorComponents() {
+		return "", ErrBitcoinNotSupportedUntilValidatorComponents
+	}
+
 	isSourceChainSupported := IsEVMChain(data.SourceChain) || IsCardanoChain(data.SourceChain) ||
-		data.SourceChain == ChainIDSolana
+		data.SourceChain == ChainIDSolana || IsBitcoinChain(data.SourceChain)
 
 	if !isSourceChainSupported {
 		return "", fmt.Errorf("source chain is not supported")
 	}
 
 	isDestinationChainSupported := IsEVMChain(data.DestinationChain) || IsCardanoChain(data.DestinationChain) ||
-		data.DestinationChain == ChainIDSolana
+		data.DestinationChain == ChainIDSolana || IsBitcoinChain(data.DestinationChain)
 
 	if !isDestinationChainSupported {
 		return "", fmt.Errorf("destination chain is not supported")
@@ -2430,6 +2484,7 @@ func (a *ApexSystem) SubmitBridgingRequest(
 
 	// check if bridging direction is supported
 	isSourceChainSolanaType := data.SourceChain == ChainIDSolana
+	isSourceChainBitcoinType := IsBitcoinChain(data.SourceChain)
 
 	//nolint:gocritic
 	if IsCardanoChain(data.SourceChain) {
@@ -2448,6 +2503,11 @@ func (a *ApexSystem) SubmitBridgingRequest(
 		}
 	} else if isSourceChainSolanaType {
 		_, ok := a.SolanaInfo.DestChain[data.DestinationChain]
+		if !ok {
+			return "", fmt.Errorf("invalid bridging direction")
+		}
+	} else if isSourceChainBitcoinType {
+		_, ok := a.BitcoinInfo.DestChain[data.DestinationChain]
 		if !ok {
 			return "", fmt.Errorf("invalid bridging direction")
 		}
@@ -2560,6 +2620,9 @@ func (a *ApexSystem) destinationSendtxWaitParams(
 		ogmiosURL = a.GetCardanoInfo(dstChain).OgmiosURL
 	case dstChain == ChainIDSolana:
 		solanaURL = a.SolanaInfo.JSONRPCAddr
+	case dstChain == ChainIDBitcoin:
+		// the destination is waited for through the bitcoin node; sendtx has no bitcoin wait yet
+		dstTokenName = BitcoinCurrencyChainSpecific
 	case IsEVMChain(dstChain):
 		rpcURL = a.GetEvmInfo(dstChain).JSONRPCAddr
 
@@ -2591,12 +2654,23 @@ func (a *ApexSystem) GetChainDirectionsAndTokens(chain ChainID) (map[ChainID][]D
 		return info.DestChain, info.Tokens
 	case chain == ChainIDSolana:
 		return a.SolanaInfo.DestChain, a.SolanaInfo.Tokens
+	case chain == ChainIDBitcoin:
+		return a.BitcoinInfo.DestChain, a.BitcoinInfo.Tokens
 	default:
 		return nil, nil
 	}
 }
 
 func (a *ApexSystem) GetChainCurrencyID(chain ChainID) (uint16, error) {
+	if chain == ChainIDBitcoin {
+		// BTC is the currency of the Bitcoin chain, but only once its tokens are configured
+		if _, ok := a.BitcoinInfo.Tokens[BTCTokenID]; !ok {
+			return 0, fmt.Errorf("tokens not defined for chain %s", chain)
+		}
+
+		return BTCTokenID, nil
+	}
+
 	_, tokens := a.GetChainDirectionsAndTokens(chain)
 	if tokens == nil {
 		return 0, fmt.Errorf("tokens not defined for chain %s", chain)
@@ -2905,6 +2979,8 @@ func (a *ApexSystem) GetMinBridgingFee(chainID ChainID, isNativeTokenBridging bo
 		return a.getEvmConfig(chainID).MinBridgingFee
 	case chainID == ChainIDSolana:
 		return a.Config.SolanaConfig.MinBridgingFee
+	case chainID == ChainIDBitcoin:
+		return a.Config.BitcoinConfig.MinBridgingFee
 	default:
 		config := a.getCardanoConfig(chainID)
 
@@ -2924,6 +3000,8 @@ func (a *ApexSystem) GetMinOperationFee(chainID ChainID) *big.Int {
 		return DfmToWei(new(big.Int).SetUint64(a.getCardanoConfig(chainID).MinOperationFee))
 	case chainID == ChainIDSolana:
 		return a.Config.SolanaConfig.MinOperationFee
+	case chainID == ChainIDBitcoin:
+		return a.Config.BitcoinConfig.MinOperationFee
 	default:
 		return big.NewInt(0)
 	}
@@ -2975,4 +3053,139 @@ func (a *ApexSystem) GetChainIDsConfig() string {
 
 func (a *ApexSystem) GetChainIDsDefaultConfigPath() string {
 	return filepath.Join(a.chainIDConfigPath, ChainIDsConfigFileName)
+}
+
+// isBitcoinInValidatorComponents reports whether the Bitcoin chain is enabled and switched into
+// the validator components, see TestBitcoinChainConfig.InValidatorComponents.
+func (a *ApexSystem) isBitcoinInValidatorComponents() bool {
+	return a.Config.BitcoinConfig != nil && a.Config.BitcoinConfig.IsEnabled &&
+		a.Config.BitcoinConfig.InValidatorComponents
+}
+
+// GetBitcoinChain returns the Bitcoin chain. It fails when Bitcoin is not enabled.
+func (a *ApexSystem) GetBitcoinChain() (*TestBitcoinChain, error) {
+	chain, err := a.getChain(ChainIDBitcoin)
+	if err != nil {
+		return nil, err
+	}
+
+	bitcoin, ok := chain.(*TestBitcoinChain)
+	if !ok {
+		return nil, errors.New("bitcoin chain is not enabled")
+	}
+
+	return bitcoin, nil
+}
+
+// addBitcoinDirections adds BTC <-> wBTC between Bitcoin and every other enabled chain. BTC is
+// locked and unlocked on Bitcoin; wBTC is minted and burned on the others. wBTC has 6 decimals on
+// the Cardano chains, 9 on Solana and 18 on the EVM chains, see WBTCDecimals.
+//
+// It runs only when Bitcoin is in the validator components (AD-1278).
+func (a *ApexSystem) addBitcoinDirections() {
+	a.BitcoinInfo.DestChain = map[ChainID][]Direction{}
+	a.BitcoinInfo.Tokens = map[uint16]Token{
+		BTCTokenID: {
+			ChainSpecific:     BitcoinCurrencyChainSpecific,
+			LockUnlock:        true,
+			IsWrappedCurrency: false,
+		},
+	}
+
+	a.EcosystemTokens[BTCTokenID] = BTCTokenName
+	a.EcosystemTokens[WBTCTokenID] = WBTCTokenName
+
+	bitcoinToChain := Direction{
+		SourceTokenID: BTCTokenID, DestinationTokenID: WBTCTokenID, TrackSource: true, TrackDestination: true,
+	}
+	chainToBitcoin := Direction{
+		SourceTokenID: WBTCTokenID, DestinationTokenID: BTCTokenID, TrackSource: true, TrackDestination: true,
+	}
+	wBTC := Token{ChainSpecific: "", LockUnlock: false, IsWrappedCurrency: false}
+
+	for _, chain := range []ChainID{ChainIDPrime, ChainIDVector, ChainIDCardano} {
+		if !a.isCardanoChainEnabled(chain) {
+			continue
+		}
+
+		info := a.cardanoInfoPtr(chain)
+		if info.DestChain == nil {
+			info.DestChain = map[ChainID][]Direction{}
+		}
+
+		if info.Tokens == nil {
+			info.Tokens = map[uint16]Token{}
+		}
+
+		info.DestChain[ChainIDBitcoin] = append(info.DestChain[ChainIDBitcoin], chainToBitcoin)
+		info.Tokens[WBTCTokenID] = wBTC
+
+		a.BitcoinInfo.DestChain[chain] = []Direction{bitcoinToChain}
+	}
+
+	evmChains := []struct {
+		id     ChainID
+		config *TestEVMChainConfig
+		info   *EVMChainInfo
+	}{
+		{ChainIDNexus, a.Config.NexusConfig, &a.NexusInfo},
+		{ChainIDPolygon, a.Config.PolygonConfig, &a.PolygonInfo},
+		{ChainIDEthereum, a.Config.EthereumConfig, &a.EthereumInfo},
+		{ChainIDKatana, a.Config.KatanaConfig, &a.KatanaInfo},
+		{ChainIDSei, a.Config.SeiConfig, &a.SeiInfo},
+		{ChainIDArbitrum, a.Config.ArbitrumConfig, &a.ArbitrumInfo},
+		{ChainIDScroll, a.Config.ScrollConfig, &a.ScrollInfo},
+		{ChainIDUnichain, a.Config.UnichainConfig, &a.UnichainInfo},
+	}
+
+	for _, evm := range evmChains {
+		if evm.config == nil || !evm.config.IsEnabled {
+			continue
+		}
+
+		if evm.info.DestChain == nil {
+			evm.info.DestChain = map[ChainID][]Direction{}
+		}
+
+		if evm.info.Tokens == nil {
+			evm.info.Tokens = map[uint16]Token{}
+		}
+
+		evm.info.DestChain[ChainIDBitcoin] = append(evm.info.DestChain[ChainIDBitcoin], chainToBitcoin)
+		evm.info.Tokens[WBTCTokenID] = wBTC
+
+		a.BitcoinInfo.DestChain[evm.id] = []Direction{bitcoinToChain}
+	}
+
+	if a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled {
+		if a.SolanaInfo.DestChain == nil {
+			a.SolanaInfo.DestChain = map[ChainID][]Direction{}
+		}
+
+		if a.SolanaInfo.Tokens == nil {
+			a.SolanaInfo.Tokens = map[uint16]Token{}
+		}
+
+		a.SolanaInfo.DestChain[ChainIDBitcoin] = append(a.SolanaInfo.DestChain[ChainIDBitcoin], chainToBitcoin)
+		a.SolanaInfo.Tokens[WBTCTokenID] = wBTC
+
+		a.BitcoinInfo.DestChain[ChainIDSolana] = []Direction{bitcoinToChain}
+	}
+}
+
+func (a *ApexSystem) isCardanoChainEnabled(chain ChainID) bool {
+	config := a.getCardanoConfig(chain)
+
+	return config != nil && config.IsEnabled
+}
+
+func (a *ApexSystem) cardanoInfoPtr(chain ChainID) *CardanoChainInfo {
+	switch chain {
+	case ChainIDPrime:
+		return &a.PrimeInfo
+	case ChainIDVector:
+		return &a.VectorInfo
+	default:
+		return &a.CardanoInfo
+	}
 }

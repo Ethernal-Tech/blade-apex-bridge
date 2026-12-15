@@ -1137,7 +1137,7 @@ func (ec *TestEVMChain) GenerateChainConfigs(
 		outputValidatorComponentsFileNameFlag, ValidatorComponentsConfigFileName,
 		outputRelayerFileNameFlag, RelayerConfigFileName,
 		dbsPathFlag, dbsPath,
-		"--relayer-data-dir", validator.server.DataDir(),
+		relayerDataDirFlag, validator.server.DataDir(),
 		"--evm-min-fee-for-bridging", ec.config.MinBridgingFee.String(),
 		minOperationFeeFlag, ec.config.MinOperationFee.String(),
 		"--evm-confirmation-strategy", ec.confirmationStrategy(),
