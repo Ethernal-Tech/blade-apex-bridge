@@ -1204,13 +1204,6 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 		}
 	}
 
-	if a.Config.TempoConfig != nil && a.Config.TempoConfig.IsEnabled {
-		err := a.UpdateChainMaxNumberOfTransactions(ChainIDTempo, tempoMaxTxsPerBatch)
-		if err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 

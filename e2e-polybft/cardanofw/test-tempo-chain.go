@@ -35,7 +35,6 @@ const (
 	tempoNoBatchPeriodPercent   = 0.2
 	tempoPollIntervalMs         = 2000
 	tempoSyncBatchSize          = 100
-	tempoMaxTxsPerBatch         = 12
 
 	// every test user gets this much of a currency token the test creates
 	tempoUserCurrencyAmount = 1_000_000 * tempoUSD
