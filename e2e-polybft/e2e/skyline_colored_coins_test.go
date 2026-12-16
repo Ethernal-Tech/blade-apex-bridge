@@ -1497,3 +1497,106 @@ func Test_SkylineBridgeCC_InvalidScenarios_NexusSrc_MisconfiguredMinValues(t *te
 		}))
 	})
 }
+
+// Test_SkylineBridgeCC_MintWithDustOnRelayer checks that small ADA-only UTxOs sent to the relayer address,
+// which anyone can do, never become the collateral of a minting batch. Such a UTxO is too small to cover
+// the collateral plus the collateral return, so the batch could not be built and minting would stop.
+// Relayer UTxOs with tokens are sent too, because they are skipped when collateral is chosen.
+func Test_SkylineBridgeCC_MintWithDustOnRelayer(t *testing.T) {
+	const (
+		apiKey = "test_api_key"
+		// below the collateral plus the min UTxO of the collateral return
+		dustDfm        = 1_000_000
+		dustUtxoCnt    = 5
+		tokenUtxoCnt   = 3
+		mintBridgeCnt  = 3
+		dustTokenName  = "relayer-dust-token"
+		tokenUtxoDfm   = 2_000_000
+		tokenAmountDfm = 1_000
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	primeConfig, cardanoConfig := cardanofw.NewPrimeChainConfig(), cardanofw.NewCardanoChainConfig(true)
+	vectorConfig := cardanofw.NewVectorChainConfig(map[uint16]string{cardanofw.USDTTokenID: cardanofw.USDTTokenName})
+	nexusConfig := cardanofw.NewNexusChainConfig(true)
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey(apiKey),
+		cardanofw.WithUserCnt(1),
+		cardanofw.WithCardanoConfig(cardanoConfig),
+		cardanofw.WithPrimeConfig(primeConfig),
+		cardanofw.WithVectorConfig(vectorConfig),
+		cardanofw.WithNexusConfig(nexusConfig),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	user := apex.Users[0]
+	vectorChain := apex.GetChainMust(t, cardanofw.ChainIDVector).(*cardanofw.TestCardanoChain)
+	relayerAddr := vectorChain.GetRelayerAddress()
+	require.NotEmpty(t, relayerAddr)
+
+	genesisWallet := apex.VectorInfo.GenesisWallet
+	genesisKey := cardanofw.ToCardanoPrivateKeyString(genesisWallet.SigningKey, genesisWallet.StakeSigningKey)
+
+	err := cardanofw.MintToken(vectorChain, genesisWallet, dustTokenName, big.NewInt(tokenUtxoCnt*tokenAmountDfm))
+	require.NoError(t, err)
+
+	tokenReceivers := make([]string, tokenUtxoCnt)
+	for i := range tokenReceivers {
+		tokenReceivers[i] = relayerAddr
+	}
+
+	_, err = cardanofw.FundAddressesWithToken(
+		ctx, vectorChain, genesisWallet, tokenReceivers, dustTokenName,
+		cardanofw.DfmToWei(big.NewInt(tokenUtxoDfm)), cardanofw.DfmToWei(big.NewInt(tokenAmountDfm)))
+	require.NoError(t, err)
+
+	dustReceivers := make([]cardanofw.GenericTxReceiver, dustUtxoCnt)
+	for i := range dustReceivers {
+		dustReceivers[i] = cardanofw.GenericTxReceiver{
+			Addr:   relayerAddr,
+			Amount: cardanofw.DfmToWei(big.NewInt(dustDfm)),
+		}
+	}
+
+	_, err = vectorChain.SendTx(ctx, genesisKey, nil, dustReceivers, 0)
+	require.NoError(t, err)
+
+	txProvider, err := vectorChain.GetTxProvider()
+	require.NoError(t, err)
+
+	relayerUtxos, err := txProvider.GetUtxos(ctx, relayerAddr)
+	require.NoError(t, err)
+
+	var dustCnt, tokenCnt int
+
+	for _, utxo := range relayerUtxos {
+		switch {
+		case len(utxo.Tokens) > 0:
+			tokenCnt++
+		case utxo.Amount == dustDfm:
+			dustCnt++
+		}
+	}
+
+	require.Equal(t, dustUtxoCnt, dustCnt, "relayer utxos: %v", relayerUtxos)
+	require.Equal(t, tokenUtxoCnt, tokenCnt, "relayer utxos: %v", relayerUtxos)
+
+	nexusChain := apex.GetChainMust(t, cardanofw.ChainIDNexus).(*cardanofw.TestEVMChain)
+	err = nexusChain.FundUsersWithToken(
+		user.GetAddress(cardanofw.ChainIDNexus), cardanofw.DfmToWei(big.NewInt(2*mintBridgeCnt)), cardanofw.USDTTokenID)
+	require.NoError(t, err)
+
+	// nothing is locked on Vector, so every batch mints the bridged USDT
+	for i := range mintBridgeCnt {
+		t.Run(fmt.Sprintf("Nexus -> Vector USDT mint %d", i+1), func(t *testing.T) {
+			e2ehelper.ExecuteSingleBridging(
+				t, ctx, apex, user, user, cardanofw.ChainIDNexus, cardanofw.ChainIDVector,
+				cardanofw.DfmToWei(big.NewInt(1)), cardanofw.USDTTokenID, true)
+		})
+	}
+}
