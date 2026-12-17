@@ -563,6 +563,155 @@ func Test_SkylineTempo_PolicyAndPauseRefunds(t *testing.T) {
 	})
 }
 
+// Test_SkylineTempo_RefundAfterFailedRefundBatch checks the ada the bridge counts on Cardano for a
+// Cardano to Tempo request whose refund batch failed after its receiver was allowed again. A refund
+// claim does not count the request's ada on Cardano and a failed refund batch does not count it back,
+// so the request has to stay a refund: a bridging claim retried after it would deliver the tokens
+// without ever counting the ada the bridge keeps.
+//
+// Environment: docker with the tempo-localnet image, APEX_BRIDGE_BINARY built with Tempo support.
+func Test_SkylineTempo_RefundAfterFailedRefundBatch(t *testing.T) {
+	const settledRetries = 200 // 10 minutes at 3 s
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	tempoConfig := cardanofw.NewTempoChainConfig(true)
+	tempoConfig.CreateCurrencyToken = true
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithTempoConfig(tempoConfig),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	tempo, ok := apex.GetChainMust(t, cardanofw.ChainIDTempo).(*cardanofw.TestTempoChain)
+	require.True(t, ok)
+
+	policies, err := tempofw.NewPolicies(tempo.RPCURL())
+	require.NoError(t, err)
+
+	admin := tempo.AdminKey()
+	user := apex.Users[0]
+	amount := cardanofw.DfmToWei(big.NewInt(3_000_000))
+
+	blacklist, err := policies.CreatePolicy(admin, tempofw.PolicyTypeBlacklist)
+	require.NoError(t, err)
+	require.NoError(t, tempo.SetCurrencyTransferPolicy(blacklist))
+
+	setBlacklisted := func(t *testing.T, account types.Address, restricted bool) {
+		t.Helper()
+
+		require.NoError(t, policies.SetBlacklisted(admin, blacklist, account, restricted))
+	}
+
+	cardanoQuantity := func(t *testing.T) *big.Int {
+		t.Helper()
+
+		quantity, err := apex.GetChainTokenQuantity(cardanofw.ChainIDCardano)
+		require.NoError(t, err)
+
+		return quantity
+	}
+
+	// the ada the bridge counts on Cardano for a delivered and for a refunded request
+	var deliveredCredit, refundedCredit *big.Int
+
+	t.Run("Tempo to Cardano: the user gets cPathUSD", func(t *testing.T) {
+		tokensInfo, err := apex.GetBridgingTokensInfo(
+			cardanofw.ChainIDTempo, cardanofw.ChainIDCardano, cardanofw.PathUSDTokenID)
+		require.NoError(t, err)
+
+		sendAmount := cardanofw.DfmToWei(big.NewInt(20_000_000))
+
+		_, err = apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+			Context:          ctx,
+			SourceChain:      cardanofw.ChainIDTempo,
+			DestinationChain: cardanofw.ChainIDCardano,
+			Sender:           user,
+			WeiAmount:        sendAmount,
+			SrcTokenID:       cardanofw.PathUSDTokenID,
+			Receivers:        []*cardanofw.TestApexUser{user},
+			TokensInfo:       tokensInfo,
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDCardano,
+			sendAmount, 100, 3*time.Second, tokensInfo.DstTokenName))
+	})
+
+	t.Run("Cardano to Tempo: a delivered request counts its ada on Cardano", func(t *testing.T) {
+		before := cardanoQuantity(t)
+
+		request := newCardanoToTempoRequest(t, ctx, apex, user, newTempoReceiver(t, ctx, tempo), amount)
+		request.submit(t, ctx, apex)
+		request.requireDelivered(t, ctx, apex, settledRetries)
+
+		deliveredCredit = new(big.Int).Sub(cardanoQuantity(t), before)
+		require.Positive(t, deliveredCredit.Sign())
+	})
+
+	t.Run("Cardano to Tempo: a refunded request counts no ada on Cardano", func(t *testing.T) {
+		before := cardanoQuantity(t)
+
+		receiver := newTempoReceiver(t, ctx, tempo)
+		setBlacklisted(t, receiver.TempoAddress, true)
+
+		requireCardanoToTempoRefund(t, ctx, apex, user, receiver, amount)
+
+		refundedCredit = new(big.Int).Sub(cardanoQuantity(t), before)
+	})
+
+	t.Run("Cardano to Tempo: a request whose refund batch failed stays a refund "+
+		"after its receiver is allowed again", func(t *testing.T) {
+		require.NotNil(t, deliveredCredit)
+		require.NotNil(t, refundedCredit)
+
+		before := cardanoQuantity(t)
+
+		receiver := newTempoReceiver(t, ctx, tempo)
+		setBlacklisted(t, receiver.TempoAddress, true)
+
+		request := newCardanoToTempoRequest(t, ctx, apex, user, receiver, amount)
+
+		// the oracles refund the request, and its refund batch is never submitted
+		require.NoError(t, apex.StopRelayer())
+
+		request.submit(t, ctx, apex)
+		request.requireBatched(t, ctx, apex)
+
+		setBlacklisted(t, receiver.TempoAddress, false)
+
+		// the refund batch fails once its TTL passes, and the request is batched again
+		_, timeout := cardanofw.WaitForBatchState(
+			ctx, apex, cardanofw.ChainIDCardano, request.txHash, apex.Config.APIKey, false, true,
+			cardanofw.BatchStateIncludedInBatch, cardanofw.BatchStateSubmittedToDestination)
+		require.False(t, timeout)
+
+		require.NoError(t, apex.StartRelayer(ctx))
+
+		_, err := cardanofw.WaitForRequestStates(ctx, apex, cardanofw.ChainIDCardano, request.txHash,
+			apex.Config.APIKey, []string{cardanofw.BatchStateExecuted}, cardanofw.DefaultRequestStateTimeoutSec)
+		require.NoError(t, err)
+
+		credit := new(big.Int).Sub(cardanoQuantity(t), before)
+		delivered := tokenBalance(t, ctx, apex, receiver, cardanofw.ChainIDTempo, request.tokensInfo.DstTokenName).
+			Cmp(request.receiverBefore) != 0
+
+		if delivered {
+			require.Equal(t, deliveredCredit, credit,
+				"the request was delivered, but the bridge did not count its ada on Cardano")
+		} else {
+			require.Equal(t, refundedCredit, credit)
+		}
+
+		require.False(t, delivered, "the request was delivered after its refund was claimed")
+		request.requireRefunded(t, ctx, apex, settledRetries)
+	})
+}
+
 func currencyBalance(
 	t *testing.T, ctx context.Context, tempo *cardanofw.TestTempoChain, addr types.Address,
 ) *big.Int {
