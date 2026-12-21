@@ -159,6 +159,8 @@ func bridgeSmartContractsUpgrades(t *testing.T, apexSystem *ApexSystem, bridgeSm
 			contracts.Claims.String(), claimsProcessorAddress, registrationAddress})
 	require.NoError(t, err)
 
+	apexSystem.ChainTokensAddr = chainTokensContractAddr
+
 	bridgingAddressesContractAddr, err := apexSystem.DeploySmartContract(
 		dir, "BridgingAddresses", []string{contracts.Bridge.String(),
 			contracts.Claims.String(), contracts.ApexBridgeAdmin.String()})

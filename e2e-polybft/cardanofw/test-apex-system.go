@@ -143,6 +143,10 @@ type ApexSystem struct {
 
 	chains []ITestApexChain
 
+	// ChainTokensAddr is the ChainTokens contract deployed on Blade, which keeps the token
+	// quantity of every chain.
+	ChainTokensAddr string
+
 	PrimeInfo    CardanoChainInfo
 	VectorInfo   CardanoChainInfo
 	CardanoInfo  CardanoChainInfo

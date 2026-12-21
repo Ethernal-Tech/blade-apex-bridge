@@ -16,6 +16,7 @@ import (
 	btcprovider "github.com/Ethernal-Tech/bitcoin-infrastructure/provider"
 	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
 	btcwallet "github.com/Ethernal-Tech/bitcoin-infrastructure/wallet"
+	cardanowallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
@@ -369,33 +370,7 @@ func Test_SkylineBitcoin_ValidScenarios(t *testing.T) {
 	})
 
 	t.Run("Bitcoin -> Prime amount rounded down to 100 sat", func(t *testing.T) {
-		tokensInfo, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
-		require.NoError(t, err)
-
-		before, err := apex.GetBalanceWithTokenName(ctx, user, cardanofw.ChainIDPrime, tokensInfo.DstTokenName)
-		require.NoError(t, err)
-
-		prev := cardanofw.SetOrDefault(before[tokensInfo.DstTokenName], big.NewInt(0))
-
-		txHash, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
-			Context:          ctx,
-			SourceChain:      cardanofw.ChainIDBitcoin,
-			DestinationChain: cardanofw.ChainIDPrime,
-			Sender:           user,
-			WeiAmount:        sats(roundedSats + remainderSats),
-			SrcTokenID:       cardanofw.BTCTokenID,
-			Receivers:        []*cardanofw.TestApexUser{user},
-			TokensInfo:       tokensInfo,
-		})
-		require.NoError(t, err)
-
-		fmt.Printf("Deposit of %d sat sent. hash: %s\n", roundedSats+remainderSats, txHash)
-
-		// exactly the rounded amount: WaitForExactAmount fails when the balance passes it, so a
-		// credited remainder fails the test (the wait is the one ExecuteSingleBridging uses)
-		err = apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDPrime, new(big.Int).Add(prev, sats(roundedSats)),
-			100, 10*time.Second, tokensInfo.DstTokenName)
-		require.NoError(t, err)
+		bridgeBitcoinToPrimeRounded(t, ctx, apex, user, roundedSats+remainderSats)
 	})
 
 	t.Run("Bitcoin -> Prime amount at the per-transfer cap", func(t *testing.T) {
@@ -431,4 +406,260 @@ func Test_SkylineBitcoin_ValidScenarios(t *testing.T) {
 				cardanofw.WBTCTokenID, true)
 		})
 	}
+}
+
+// setupBitcoinSkyline starts the Skyline system with Prime and Bitcoin in the validator
+// components, with one user, and returns it with its Bitcoin chain.
+func setupBitcoinSkyline(
+	t *testing.T, ctx context.Context, confirmations uint,
+) (*cardanofw.ApexSystem, *cardanofw.TestBitcoinChain) {
+	t.Helper()
+
+	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
+	bitcoinConfig.ConfirmationBlockCount = confirmations
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithBitcoinConfig(bitcoinConfig),
+		cardanofw.WithBitcoinInValidatorComponents(true),
+		cardanofw.WithUserCnt(1),
+	)
+
+	btc, err := apex.GetBitcoinChain()
+	require.NoError(t, err)
+
+	return apex, btc
+}
+
+// bitcoinBalanceSats returns the confirmed BTC of the address in satoshis.
+func bitcoinBalanceSats(t *testing.T, ctx context.Context, btc *cardanofw.TestBitcoinChain, addr string) int64 {
+	t.Helper()
+
+	balance, err := btc.GetAddressBalance(ctx, addr)
+	require.NoError(t, err)
+
+	return cardanofw.WeiToSat(balance[cardanowallet.AdaTokenName]).Int64()
+}
+
+// bridgeBitcoinToPrimeRounded deposits amountSats from Bitcoin to the user on Prime and waits until
+// the user holds exactly the amount rounded down to a whole 100 sat (one wBTC unit on Prime): the
+// remainder goes to the bridging fee and is never credited. WaitForExactAmount fails when the
+// balance passes the expected one, so a credited remainder fails the test.
+func bridgeBitcoinToPrimeRounded(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, user *cardanofw.TestApexUser, amountSats int64,
+) {
+	t.Helper()
+
+	const satsPerPrimeUnit = int64(100)
+
+	tokensInfo, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
+	require.NoError(t, err)
+
+	before, err := apex.GetBalanceWithTokenName(ctx, user, cardanofw.ChainIDPrime, tokensInfo.DstTokenName)
+	require.NoError(t, err)
+
+	prev := cardanofw.SetOrDefault(before[tokensInfo.DstTokenName], big.NewInt(0))
+
+	txHash, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+		Context:          ctx,
+		SourceChain:      cardanofw.ChainIDBitcoin,
+		DestinationChain: cardanofw.ChainIDPrime,
+		Sender:           user,
+		WeiAmount:        cardanofw.SatToWei(big.NewInt(amountSats)),
+		SrcTokenID:       cardanofw.BTCTokenID,
+		Receivers:        []*cardanofw.TestApexUser{user},
+		TokensInfo:       tokensInfo,
+	})
+	require.NoError(t, err)
+
+	credited := amountSats / satsPerPrimeUnit * satsPerPrimeUnit
+
+	fmt.Printf("Deposit of %d sat sent, %d sat expected on Prime. hash: %s\n", amountSats, credited, txHash)
+
+	// the wait ExecuteSingleBridging uses
+	err = apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDPrime,
+		new(big.Int).Add(prev, cardanofw.SatToWei(big.NewInt(credited))), 100, 10*time.Second, tokensInfo.DstTokenName)
+	require.NoError(t, err)
+}
+
+// Test_SkylineBitcoin_BatchTag checks that every transaction that spends a coin of the bridging or
+// the fee address carries exactly one tag, SKYB ‖ batch id for a batch or SKYC ‖ batch id for a
+// cancel, and that the ids are those of the batches confirmed on Blade: every batch id from 1 to
+// the last confirmed one is on Bitcoin exactly once, and no other id is.
+func Test_SkylineBitcoin_BatchTag(t *testing.T) {
+	const payouts = 3
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	user := apex.Users[0]
+	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
+
+	e2ehelper.ExecuteSingleBridging(
+		t, ctx, apex, user, user, cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, sats(3_000_000),
+		cardanofw.BTCTokenID, true)
+
+	// each payout waits for the previous one, so each goes in a batch of its own
+	for i := range payouts {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, sats(int64(500_000+i*100_000)),
+			cardanofw.WBTCTokenID, true)
+	}
+
+	lastID, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, lastID, uint64(payouts), "every payout has its own batch")
+
+	spends, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+
+	seen := map[uint64]string{}
+
+	for _, spend := range spends {
+		fmt.Printf("bridge spend %s at %d: batch tags %v, cancel tags %v, data outputs %d\n",
+			spend.TxID, spend.Height, spend.BatchTags, spend.CancelTags, spend.DataOutputs)
+
+		require.Equal(t, 1, spend.DataOutputs, "%s must have exactly one OP_RETURN output, its tag", spend.TxID)
+		require.Len(t, append(append([]uint64{}, spend.BatchTags...), spend.CancelTags...), 1,
+			"%s must carry exactly one SKYB or SKYC tag", spend.TxID)
+
+		for _, id := range append(append([]uint64{}, spend.BatchTags...), spend.CancelTags...) {
+			require.NotContains(t, seen, id, "batch %d is on Bitcoin twice: %s and %s", id, seen[id], spend.TxID)
+
+			seen[id] = spend.TxID
+		}
+	}
+
+	for id := uint64(1); id <= lastID; id++ {
+		require.Contains(t, seen, id, "batch %d confirmed on Blade has no tagged transaction on Bitcoin", id)
+	}
+
+	require.Len(t, seen, int(lastID), "a tagged transaction carries an id Blade never confirmed: %v", seen)
+}
+
+// Test_SkylineBitcoin_HotWalletIncrement sends a SKY fund deposit to the bridging address and
+// checks that the oracle turns it into a hot wallet increment: the bitcoin token quantity of the
+// bridge contract grows by exactly the deposit, as does the BTC at the bridging address. The
+// framework funds the bridging address the same way at setup, which is checked first.
+func Test_SkylineBitcoin_HotWalletIncrement(t *testing.T) {
+	const fundSats = int64(50_000)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	quantity := func() *big.Int {
+		q, err := apex.GetChainTokenQuantity(cardanofw.ChainIDBitcoin)
+		require.NoError(t, err)
+
+		return q
+	}
+
+	setupFund := btc.Config().FundAmount
+
+	require.Eventually(t, func() bool {
+		return quantity().Cmp(setupFund) == 0
+	}, 3*time.Minute, 2*time.Second, "the setup increment of %s wei is not on Blade, quantity %s", setupFund, quantity())
+
+	bridgeBefore := bitcoinBalanceSats(t, ctx, btc, btc.BridgingAddress())
+	quantityBefore := quantity()
+
+	txid, err := btc.FundHotWallet(ctx, apex.Users[0].BitcoinWallet.PrivateKeyHex(), cardanofw.SatToWei(big.NewInt(fundSats)))
+	require.NoError(t, err)
+
+	fmt.Printf("Fund deposit of %d sat sent. hash: %s\n", fundSats, txid)
+
+	expected := new(big.Int).Add(quantityBefore, cardanofw.SatToWei(big.NewInt(fundSats)))
+
+	require.Eventually(t, func() bool {
+		return quantity().Cmp(expected) == 0
+	}, 3*time.Minute, 2*time.Second, "quantity %s, expected %s", quantity(), expected)
+
+	require.Equal(t, bridgeBefore+fundSats, bitcoinBalanceSats(t, ctx, btc, btc.BridgingAddress()))
+}
+
+// Test_SkylineBitcoin_LiquidityInvariant bridges BTC both ways and checks after every transfer
+// that the bitcoin token quantity of the bridge contract equals the BTC at the bridging address
+// (the fee address excluded). At the end it checks the fee address: it gained exactly the fee
+// address bridging amount of every payout request, less the network fees and anchors of the
+// batches.
+func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	user := apex.Users[0]
+	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
+
+	requireInvariant := func(step string) {
+		t.Helper()
+
+		var quantity, held *big.Int
+
+		require.Eventually(t, func() bool {
+			q, err := apex.GetChainTokenQuantity(cardanofw.ChainIDBitcoin)
+			if err != nil {
+				return false
+			}
+
+			quantity, held = q, sats(bitcoinBalanceSats(t, ctx, btc, btc.BridgingAddress()))
+
+			return quantity.Cmp(held) == 0
+		}, 3*time.Minute, 2*time.Second, "%s: contract quantity %s wei, bridging address %s wei", step, quantity, held)
+
+		fmt.Printf("%s: contract quantity == bridging address == %s sat\n", step, cardanofw.WeiToSat(quantity))
+	}
+
+	requireInvariant("after setup")
+
+	feeBefore := bitcoinBalanceSats(t, ctx, btc, btc.FeeAddress())
+
+	deposits := []int64{100_000, 250_050, 1_000_000} // 250_050 leaves a remainder below 100 sat on Prime
+	for _, amount := range deposits {
+		bridgeBitcoinToPrimeRounded(t, ctx, apex, user, amount)
+
+		requireInvariant(fmt.Sprintf("after the deposit of %d sat", amount))
+	}
+
+	payouts := []int64{100_000, 200_000, 300_000}
+	for _, amount := range payouts {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, sats(amount),
+			cardanofw.WBTCTokenID, true)
+
+		requireInvariant(fmt.Sprintf("after the payout of %d sat", amount))
+	}
+
+	spends, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+
+	var costSats int64
+
+	for _, spend := range spends {
+		costSats += spend.NetworkFeeSats() + spend.AnchorSats
+	}
+
+	feeAddrBridging := cardanofw.WeiToSat(btc.Config().FeeAddrBridging).Int64()
+	expectedFee := feeBefore + int64(len(payouts))*feeAddrBridging - costSats
+
+	require.Equal(t, expectedFee, bitcoinBalanceSats(t, ctx, btc, btc.FeeAddress()),
+		"fee address: %d before, %d payouts of %d sat, %d sat of network fees and anchors over %d batches",
+		feeBefore, len(payouts), feeAddrBridging, costSats, len(spends))
 }
