@@ -242,10 +242,23 @@ func TestBitcoinChainWithoutNode(t *testing.T) {
 	_, err = bc.GetAddressBalance(ctx, "addr")
 	require.ErrorIs(t, err, errBitcoinNodeNotRunning)
 
+	// BTC is asked for by its chain specific name or the currency key; any other token is refused
+	// before the node is needed
+	for _, tokenName := range []string{BitcoinCurrencyChainSpecific, carwallet.AdaTokenName} {
+		_, err = bc.GetAddressBalanceWithTokenName(ctx, "addr", tokenName)
+		require.ErrorIs(t, err, errBitcoinNodeNotRunning, tokenName)
+	}
+
+	_, err = bc.GetAddressBalanceWithTokenName(ctx, "addr", WBTCTokenName)
+	require.ErrorContains(t, err, "BTC is the only token")
+
 	_, err = bc.BridgingRequest(BridgingRequestParams{})
 	require.ErrorIs(t, err, errBitcoinNodeNotRunning)
 
 	_, err = bc.SendTx(ctx, "", nil, nil, 0)
+	require.ErrorIs(t, err, errBitcoinNodeNotRunning)
+
+	_, err = bc.FundHotWallet(ctx, "", SatToWei(big.NewInt(100_000)))
 	require.ErrorIs(t, err, errBitcoinNodeNotRunning)
 
 	// GenerateChainConfigs is a no-op while Bitcoin is out of the validator components
