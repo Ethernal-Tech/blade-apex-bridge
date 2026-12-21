@@ -74,8 +74,8 @@ const (
 	NSTokenID    uint16 = 35
 	VS1TokenID   uint16 = 36
 
-	PathUSDTokenID  uint16 = 37
-	CPathUSDTokenID uint16 = 38
+	PathUSDTokenID uint16 = 37
+	TAP3XTokenID   uint16 = 38
 )
 
 // Human readable token names
@@ -102,18 +102,18 @@ const (
 	UnichainETHTokenName  = "UnichainETH"
 	CUnichainETHTokenName = "cUnichainETH" //nolint:gosec
 
-	USDCTokenName     = "USDC"
-	USDCxTokenName    = "USDCx"
-	SOLANATokenName   = "SOL"
-	WSOLANATokenName  = "wSOL"
-	ASOLTokenName     = "xwSOL"
-	SAP3XTokenName    = "sAP3X"
-	VSTokenName       = "VS"
-	NSTokenName       = "NS"
-	VS1TokenName      = "VS1"
-	PathUSDTokenName  = "pathUSD"
-	CPathUSDTokenName = "cPathUSD"
-	WSOLMintAddress   = "So11111111111111111111111111111111111111112"
+	USDCTokenName    = "USDC"
+	USDCxTokenName   = "USDCx"
+	SOLANATokenName  = "SOL"
+	WSOLANATokenName = "wSOL"
+	ASOLTokenName    = "xwSOL"
+	SAP3XTokenName   = "sAP3X"
+	VSTokenName      = "VS"
+	NSTokenName      = "NS"
+	VS1TokenName     = "VS1"
+	PathUSDTokenName = "pathUSD"
+	TAP3XTokenName   = "tAP3X"
+	WSOLMintAddress  = "So11111111111111111111111111111111111111112"
 )
 
 type ApexSystemConfig struct {

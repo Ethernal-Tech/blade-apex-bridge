@@ -901,11 +901,7 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 		}
 
 		if a.Config.TempoConfig != nil && a.Config.TempoConfig.IsEnabled {
-			// In case Tempo is enabled, we need to add:
-			// - Tempo <-> Cardano = pathUSD <-> cPathUSD
-			addEvmChainCurrencyToCardano(
-				ChainIDTempo, &a.TempoInfo,
-				PathUSDTokenID, PathUSDTokenName, CPathUSDTokenID, CPathUSDTokenName)
+			a.addTempoDirections()
 		}
 
 		if a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled {
@@ -3023,4 +3019,75 @@ func (a *ApexSystem) GetChainIDsConfig() string {
 
 func (a *ApexSystem) GetChainIDsDefaultConfigPath() string {
 	return filepath.Join(a.chainIDConfigPath, ChainIDsConfigFileName)
+}
+
+// addTempoDirections adds the Tempo directions. Only AP3X is bridged to Tempo: AP3X on Prime, Vector
+// and Nexus <-> tAP3X minted on Tempo. The Tempo currency (a USD stablecoin) pays the fees and has no
+// direction, since stablecoins are never bridged.
+func (a *ApexSystem) addTempoDirections() {
+	a.TempoInfo.DestChain = map[ChainID][]Direction{}
+	a.TempoInfo.Tokens = map[uint16]Token{
+		PathUSDTokenID: { // currency token on Tempo - required by validatorcomponents
+			ChainSpecific:     cardanowallet.AdaTokenName,
+			LockUnlock:        true,
+			IsWrappedCurrency: false,
+		},
+		TAP3XTokenID: {
+			ChainSpecific:     "",
+			LockUnlock:        false,
+			IsWrappedCurrency: true,
+		},
+	}
+
+	// the AP3X held by the Prime and Vector bridging addresses is tracked, as for sAP3X on Solana
+	cardanoChains := []struct {
+		chainID ChainID
+		info    *CardanoChainInfo
+		enabled bool
+	}{
+		{ChainIDPrime, &a.PrimeInfo, true},
+		{ChainIDVector, &a.VectorInfo, a.Config.VectorConfig != nil && a.Config.VectorConfig.IsEnabled},
+	}
+
+	for _, chain := range cardanoChains {
+		if !chain.enabled {
+			continue
+		}
+
+		chain.info.DestChain[ChainIDTempo] = []Direction{
+			{
+				SourceTokenID:      AP3XTokenID,
+				DestinationTokenID: TAP3XTokenID,
+				TrackSource:        true,
+			},
+		}
+
+		a.TempoInfo.DestChain[chain.chainID] = []Direction{
+			{
+				SourceTokenID:      TAP3XTokenID,
+				DestinationTokenID: AP3XTokenID,
+				TrackDestination:   true,
+			},
+		}
+	}
+
+	// Nexus <-> Tempo like Nexus <-> Polygon (AP3X <-> pAP3X)
+	if a.Config.NexusConfig != nil && a.Config.NexusConfig.IsEnabled {
+		a.NexusInfo.DestChain[ChainIDTempo] = []Direction{
+			{
+				SourceTokenID:      AP3XTokenID,
+				DestinationTokenID: TAP3XTokenID,
+			},
+		}
+
+		a.TempoInfo.DestChain[ChainIDNexus] = []Direction{
+			{
+				SourceTokenID:      TAP3XTokenID,
+				DestinationTokenID: AP3XTokenID,
+			},
+		}
+	}
+
+	a.EcosystemTokens[PathUSDTokenID] = PathUSDTokenName
+	a.EcosystemTokens[TAP3XTokenID] = TAP3XTokenName
 }

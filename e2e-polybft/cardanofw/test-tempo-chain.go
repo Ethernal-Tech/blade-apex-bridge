@@ -25,6 +25,10 @@ const (
 	// TempoGatewayBranch is the apex-evm-gateway branch with the Tempo gateway (currency is a TIP-20 token)
 	TempoGatewayBranch = "feat/tempo-gateway"
 
+	// TempoGatewayDirEnv names a local apex-evm-gateway checkout of TempoGatewayBranch with compiled
+	// contracts; when set, the Tempo gateway is deployed from it instead of cloning the branch
+	TempoGatewayDirEnv = "TEMPO_GATEWAY_DIR"
+
 	// one USD in the 6-decimal units of Tempo stablecoins
 	tempoUSD = int64(1_000_000)
 
@@ -59,9 +63,17 @@ func NewTempoChainConfig(isEnabled bool) *TestEVMChainConfig {
 		ConfirmationStrategy: ConfirmationStrategyFinalized,
 		TreasuryAddress:      defaultEvmTreasuryAddress,
 		GatewayBranch:        TempoGatewayBranch,
+		GatewayDir:           os.Getenv(TempoGatewayDirEnv),
 		CurrencyToken:        true,
 		LockUnlockTokens:     []EVMTokenInfo{},
-		MintTokens:           []EVMTokenInfo{},
+		// AP3X is the only asset bridged to Tempo; the currency only pays fees
+		MintTokens: []EVMTokenInfo{
+			{
+				ID:     TAP3XTokenID,
+				Name:   TAP3XTokenName,
+				Symbol: TAP3XTokenName,
+			},
+		},
 	}
 }
 
