@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,12 @@ import (
 	btccommon "github.com/Ethernal-Tech/bitcoin-infrastructure/common"
 	btcprovider "github.com/Ethernal-Tech/bitcoin-infrastructure/provider"
 	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
+	"github.com/Ethernal-Tech/bitcoin-infrastructure/txbuilder"
 	btcwallet "github.com/Ethernal-Tech/bitcoin-infrastructure/wallet"
 	cardanowallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 )
@@ -831,4 +834,361 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 
 	require.ElementsMatch(t, amounts, paid, "every request must be paid exactly once")
 	require.GreaterOrEqual(t, fullBatches, 2, "the waiting requests must fill the batches")
+}
+
+// Test_SkylineBitcoin_AllDirections bridges BTC to wBTC on every kind of chain Bitcoin is connected
+// to (Prime, Vector, Cardano, Nexus as the EVM chain, and Solana) and the wBTC back to BTC. The
+// round trips run at the same time, each with a user of its own, and every transfer waits for the
+// receiver's balance to grow by exactly the bridged amount.
+func Test_SkylineBitcoin_AllDirections(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	// a whole number of wBTC units on every chain (100 sat with the 6 decimals of a Cardano chain)
+	const amountSats = int64(1_000_000)
+
+	chains := []cardanofw.ChainID{
+		cardanofw.ChainIDPrime,
+		cardanofw.ChainIDVector,
+		cardanofw.ChainIDCardano,
+		cardanofw.ChainIDNexus,
+		cardanofw.ChainIDSolana,
+	}
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
+	bitcoinConfig.ConfirmationBlockCount = 2
+
+	// the local Solana faucet holds 1,000,000 SOL, and the default amount for this many users needs more
+	solanaConfig := cardanofw.NewSolanaChainConfig(true)
+	solanaConfig.FundAmount = cardanofw.SolanaToWei(big.NewInt(10_000))
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithPrimeConfig(cardanofw.NewPrimeChainConfig()),
+		cardanofw.WithVectorConfig(cardanofw.NewVectorChainConfig(map[uint16]string{})),
+		cardanofw.WithCardanoConfig(cardanofw.NewCardanoChainConfig(true)),
+		cardanofw.WithNexusConfig(cardanofw.NewNexusChainConfig(true)),
+		cardanofw.WithSolanaConfig(solanaConfig),
+		cardanofw.WithBitcoinConfig(bitcoinConfig),
+		cardanofw.WithBitcoinInValidatorComponents(true),
+		cardanofw.WithUserCnt(uint(len(chains))),
+	)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	amount := cardanofw.SatToWei(big.NewInt(amountSats))
+
+	// the group returns only when all of its parallel round trips are done
+	t.Run("round trips", func(t *testing.T) {
+		for i, chain := range chains {
+			user := apex.Users[i]
+
+			t.Run(chain, func(t *testing.T) {
+				t.Parallel()
+
+				e2ehelper.ExecuteSingleBridging(
+					t, ctx, apex, user, user, cardanofw.ChainIDBitcoin, chain, amount, cardanofw.BTCTokenID, true)
+
+				fmt.Printf("Bitcoin -> %s done\n", chain)
+
+				e2ehelper.ExecuteSingleBridging(
+					t, ctx, apex, user, user, chain, cardanofw.ChainIDBitcoin, amount, cardanofw.WBTCTokenID, true)
+
+				fmt.Printf("%s -> Bitcoin done\n", chain)
+			})
+		}
+	})
+}
+
+// Test_SkylineBitcoin_Consolidation makes a payout that needs more coins of the bridging address
+// than one batch can spend, and checks that the bridge first merges coins in a consolidation batch
+// that pays nobody and then makes the payout exactly once.
+//
+// No input limit is configured: the cap is the one the size limit of a batch transaction gives for
+// the real bridging script. The bridging address holds nothing but the small deposits.
+func Test_SkylineBitcoin_Consolidation(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	const (
+		depositSats  = int64(50_000)
+		extraCoins   = 8
+		maxPrimeTxs  = 100 // so that the deposits do not wait for a Prime batch per 5 of them
+		numRetries   = 150
+		waitTime     = 10 * time.Second
+		booksTimeout = 3 * time.Minute
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
+	bitcoinConfig.ConfirmationBlockCount = 2
+	bitcoinConfig.FundAmount = nil // one large coin would pay everything
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithBitcoinConfig(bitcoinConfig),
+		cardanofw.WithBitcoinInValidatorComponents(true),
+		cardanofw.WithUserCnt(1),
+	)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	btc, err := apex.GetBitcoinChain()
+	require.NoError(t, err)
+
+	require.NoError(t, apex.UpdateChainMaxNumberOfTransactions(cardanofw.ChainIDPrime, maxPrimeTxs))
+
+	user := apex.Users[0]
+	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
+
+	// with a single output the cap is at its highest, so more coins than this never fit
+	inputCap := txbuilder.MaxInputsPerBatch(1, btc.BridgeScripts().Bridge)
+	deposits := int64(inputCap + extraCoins)
+	coinSats := depositSats + cardanofw.WeiToSat(bitcoinConfig.MinBridgingFee).Int64() +
+		cardanofw.WeiToSat(bitcoinConfig.MinOperationFee).Int64()
+	payoutSats := deposits * depositSats
+
+	// what the batch takes from the bridging address: the payout and the fee address amount
+	takenSats := payoutSats + cardanofw.WeiToSat(bitcoinConfig.FeeAddrBridging).Int64()
+	coinsNeeded := (takenSats + coinSats - 1) / coinSats
+
+	require.Greater(t, coinsNeeded, int64(inputCap), "the payout must need more coins than a batch can spend")
+	require.LessOrEqual(t, takenSats, deposits*coinSats, "the deposits must cover the payout")
+
+	fmt.Printf("input cap %d, %d deposits of %d sat, payout %d sat needs %d coins\n",
+		inputCap, deposits, depositSats, payoutSats, coinsNeeded)
+
+	toPrime, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
+	require.NoError(t, err)
+
+	// each deposit spends the confirmed change of the previous one, so each gets a block
+	btc.Node().StopMiner()
+
+	for i := range deposits {
+		_, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+			Context:          ctx,
+			SourceChain:      cardanofw.ChainIDBitcoin,
+			DestinationChain: cardanofw.ChainIDPrime,
+			Sender:           user,
+			WeiAmount:        sats(depositSats),
+			SrcTokenID:       cardanofw.BTCTokenID,
+			Receivers:        []*cardanofw.TestApexUser{user},
+			TokensInfo:       toPrime,
+		})
+		require.NoError(t, err, "deposit %d", i)
+
+		_, err = btc.Node().Mine(ctx, 1)
+		require.NoError(t, err)
+	}
+
+	btc.Node().StartMiner(btcfw.DefaultMineInterval)
+
+	coins, err := btc.Node().Provider().GetUtxos(ctx, btc.BridgingAddress())
+	require.NoError(t, err)
+	require.Len(t, coins, int(deposits), "every deposit is one coin of the bridging address")
+
+	require.NoError(t, apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDPrime, sats(payoutSats),
+		numRetries, waitTime, toPrime.DstTokenName))
+
+	addr, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, bitcoinConfig.Network)
+	require.NoError(t, err)
+
+	receiver := &cardanofw.TestApexUser{HasBitcoinWallet: true, BitcoinAddress: addr}
+
+	e2ehelper.ExecuteSingleBridging(
+		t, ctx, apex, user, receiver, cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, sats(payoutSats),
+		cardanofw.WBTCTokenID, true)
+
+	spends, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+
+	for _, spend := range spends {
+		fmt.Printf("bridge spend %s at %d: batch tags %v, cancel tags %v, %d bridging inputs, payouts %v\n",
+			spend.TxID, spend.Height, spend.BatchTags, spend.CancelTags, spend.BridgeInputs, spend.PayoutSats)
+	}
+
+	require.Len(t, spends, 2, "one consolidation and one payout")
+
+	consolidation, payout := spends[0], spends[1]
+
+	require.Equal(t, []uint64{1}, consolidation.BatchTags)
+	require.Empty(t, consolidation.CancelTags)
+	require.Empty(t, consolidation.PayoutSats, "a consolidation pays no receiver")
+	require.Greater(t, consolidation.BridgeInputs, 1)
+	require.LessOrEqual(t, consolidation.BridgeInputs, inputCap)
+	require.Equal(t, consolidation.BridgeInSats, consolidation.BridgeOutSats,
+		"a consolidation takes nothing from the bridging address")
+
+	require.Equal(t, []uint64{2}, payout.BatchTags)
+	require.Empty(t, payout.CancelTags)
+	require.Equal(t, []int64{payoutSats}, payout.PayoutSats, "the request is paid exactly once")
+	require.LessOrEqual(t, payout.BridgeInputs, int(deposits)-consolidation.BridgeInputs+1,
+		"the payout spends the merged coin and what was not merged")
+
+	// the books match the BTC held
+	held := sats(bitcoinBalanceSats(t, ctx, btc, btc.BridgingAddress()))
+	require.Equal(t, sats(deposits*coinSats-takenSats), held)
+
+	require.Eventually(t, func() bool {
+		quantity, err := apex.GetChainTokenQuantity(cardanofw.ChainIDBitcoin)
+
+		return err == nil && quantity.Cmp(held) == 0
+	}, booksTimeout, 2*time.Second, "the contract quantity must equal the %s wei held", held)
+}
+
+// Test_SkylineBitcoin_DepositRBF replaces an unconfirmed deposit that does not signal BIP125
+// replaceability with another one that pays a higher fee (full RBF), and checks that:
+//   - the request is tracked and executed under the txid of the replacement;
+//   - only the amount of the replacement is credited;
+//   - the API has no request under the replaced txid and never reports either deposit as failed.
+//
+// For the replaced txid the API answers 501 (it cannot tell) until AD-1310 gives it a source of
+// conflicting transactions. After that it must answer "not failed", which this test accepts too.
+func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
+	const (
+		apiKey          = "test_api_key"
+		replacedSats    = int64(1_000_000)
+		replacementSats = int64(1_500_000) // another amount tells which deposit was credited
+		replacementRate = 20               // sat/vB, ten times the rate of the first deposit
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	user, node := apex.Users[0], btc.Node()
+
+	apiURL, err := apex.GetBridgingAPI()
+	require.NoError(t, err)
+
+	toPrime, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
+	require.NoError(t, err)
+
+	deposit := func(amountSats int64, opts cardanofw.BitcoinDepositOptions) chainhash.Hash {
+		t.Helper()
+
+		txidStr, err := btc.SendDeposit(cardanofw.BridgingRequestParams{
+			Ctx:         ctx,
+			DestChainID: cardanofw.ChainIDPrime,
+			PrivateKey:  user.BitcoinWallet.PrivateKeyHex(),
+			Receivers: map[string]cardanofw.ReceiverAmount{
+				user.GetAddress(cardanofw.ChainIDPrime): {
+					TokenID: cardanofw.BTCTokenID, Amount: cardanofw.SatToWei(big.NewInt(amountSats)),
+				},
+			},
+			FeeAmount:    btc.Config().MinBridgingFee,
+			OperationFee: btc.Config().MinOperationFee,
+		}, opts)
+		require.NoError(t, err)
+
+		txid, err := chainhash.NewHashFromStr(txidStr)
+		require.NoError(t, err)
+
+		return *txid
+	}
+
+	requireState := func(txid chainhash.Hash, state btcprovider.TxState) {
+		t.Helper()
+
+		status, err := node.Provider().GetTxStatus(ctx, txid)
+		require.NoError(t, err)
+		require.Equal(t, state, status.State, "state of %s", txid)
+	}
+
+	hasFailed := func(txid chainhash.Hash) (*cardanofw.HasTxFailedResponse, error) {
+		return cardanofw.GetHasTxFailed(ctx, fmt.Sprintf("%s/api/OracleState/GetHasTxFailed?chainId=%s&txHash=%s&ttl=0",
+			apiURL, cardanofw.ChainIDBitcoin, txid), apiKey)
+	}
+
+	notFound := fmt.Sprintf("code is %d", http.StatusNotFound)
+
+	requestState := func(txid chainhash.Hash) error {
+		_, err := cardanofw.GetBridgingRequestState(ctx, fmt.Sprintf(
+			"%s/api/BridgingRequestState/Get?chainId=%s&txHash=%s", apiURL, cardanofw.ChainIDBitcoin, txid), apiKey)
+
+		return err
+	}
+
+	// the replaced deposit is not a request and not a failure
+	requireReplacedNotFailed := func(txid chainhash.Hash) {
+		t.Helper()
+
+		require.ErrorContains(t, requestState(txid), notFound)
+
+		if resp, err := hasFailed(txid); err != nil {
+			require.ErrorContains(t, err, fmt.Sprintf("code is %d", http.StatusNotImplemented))
+		} else {
+			require.False(t, resp.Failed, "the replaced deposit %s is reported as failed", txid)
+		}
+	}
+
+	// the API starts listening some time after the setup returns
+	require.Eventually(t, func() bool {
+		err := requestState(chainhash.Hash{1})
+
+		return err != nil && strings.Contains(err.Error(), notFound)
+	}, 3*time.Minute, time.Second, "the API does not answer")
+
+	// no block may confirm the first deposit before it is replaced
+	node.StopMiner()
+
+	replaced := deposit(replacedSats, cardanofw.BitcoinDepositOptions{NoRBFSignal: true})
+	requireState(replaced, btcprovider.TxStateMempool)
+
+	replacedTx, err := node.Provider().GetTx(ctx, replaced)
+	require.NoError(t, err)
+
+	for _, in := range replacedTx.TxIn {
+		require.Equal(t, wire.MaxTxInSequenceNum, in.Sequence, "the first deposit must not signal replaceability")
+	}
+
+	replacement := deposit(replacementSats, cardanofw.BitcoinDepositOptions{FeeRate: replacementRate})
+	require.NotEqual(t, replaced, replacement)
+
+	replacementTx, err := node.Provider().GetTx(ctx, replacement)
+	require.NoError(t, err)
+	require.Equal(t, replacedTx.TxIn[0].PreviousOutPoint, replacementTx.TxIn[0].PreviousOutPoint,
+		"both deposits must spend the same coin")
+
+	requireState(replacement, btcprovider.TxStateMempool)
+	requireState(replaced, btcprovider.TxStateNotFound)
+
+	fmt.Printf("Deposit %s replaced by %s\n", replaced, replacement)
+
+	requireReplacedNotFailed(replaced)
+
+	node.StartMiner(btcfw.DefaultMineInterval)
+
+	state, err := cardanofw.WaitForRequestStates(ctx, apex, cardanofw.ChainIDBitcoin, replacement.String(), apiKey,
+		[]string{cardanofw.BatchStateExecuted}, 600)
+	require.NoError(t, err)
+	require.Equal(t, cardanofw.BatchStateExecuted, state)
+
+	require.NoError(t, apex.WaitForExactAmount(ctx, user, cardanofw.ChainIDPrime,
+		cardanofw.SatToWei(big.NewInt(replacementSats)), 30, 10*time.Second, toPrime.DstTokenName))
+
+	resp, err := hasFailed(replacement)
+	require.NoError(t, err)
+	require.False(t, resp.Failed)
+
+	requireState(replaced, btcprovider.TxStateNotFound)
+	requireReplacedNotFailed(replaced)
 }

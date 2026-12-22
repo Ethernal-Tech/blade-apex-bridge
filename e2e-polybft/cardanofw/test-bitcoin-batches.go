@@ -28,6 +28,8 @@ type BitcoinBridgeSpend struct {
 	OutputSats int64
 	AnchorSats int64
 
+	// BridgeInputs counts its inputs from the bridging address.
+	BridgeInputs  int
 	BridgeInSats  int64
 	BridgeOutSats int64
 	FeeInSats     int64
@@ -114,6 +116,7 @@ func (bc *TestBitcoinChain) BridgeSpends(ctx context.Context) ([]BitcoinBridgeSp
 
 				switch {
 				case bytes.Equal(script, bridgeScript):
+					spend.BridgeInputs++
 					spend.BridgeInSats += value
 					isBridgeSpend = true
 				case bytes.Equal(script, feeScript):
