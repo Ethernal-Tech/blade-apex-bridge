@@ -1219,7 +1219,7 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 	}
 
 	if a.Config.BitcoinConfig != nil && a.Config.BitcoinConfig.IsEnabled {
-		err := a.UpdateChainMaxNumberOfTransactions(ChainIDBitcoin, 5)
+		err := a.UpdateChainMaxNumberOfTransactions(ChainIDBitcoin, BitcoinMaxTxsPerBatch)
 		if err != nil {
 			return err
 		}

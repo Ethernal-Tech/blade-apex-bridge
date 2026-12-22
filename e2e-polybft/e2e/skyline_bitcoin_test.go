@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 )
 
 // To run the Bitcoin tests you need a bitcoind binary (Bitcoin Core 29 or newer: TRUC transactions
@@ -413,9 +414,9 @@ func Test_SkylineBitcoin_ValidScenarios(t *testing.T) {
 }
 
 // setupBitcoinSkyline starts the Skyline system with Prime and Bitcoin in the validator
-// components, with one user, and returns it with its Bitcoin chain.
+// components, with userCnt users, and returns it with its Bitcoin chain.
 func setupBitcoinSkyline(
-	t *testing.T, ctx context.Context, confirmations uint,
+	t *testing.T, ctx context.Context, confirmations, userCnt uint,
 ) (*cardanofw.ApexSystem, *cardanofw.TestBitcoinChain) {
 	t.Helper()
 
@@ -427,7 +428,7 @@ func setupBitcoinSkyline(
 		cardanofw.WithAPIKey("test_api_key"),
 		cardanofw.WithBitcoinConfig(bitcoinConfig),
 		cardanofw.WithBitcoinInValidatorComponents(true),
-		cardanofw.WithUserCnt(1),
+		cardanofw.WithUserCnt(userCnt),
 	)
 
 	btc, err := apex.GetBitcoinChain()
@@ -497,7 +498,7 @@ func Test_SkylineBitcoin_BatchTag(t *testing.T) {
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
 
 	defer func() {
 		require.True(t, apex.ApexBridgeProcessesRunning())
@@ -558,7 +559,7 @@ func Test_SkylineBitcoin_HotWalletIncrement(t *testing.T) {
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
 
 	defer func() {
 		require.True(t, apex.ApexBridgeProcessesRunning())
@@ -607,7 +608,7 @@ func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2)
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
 
 	defer func() {
 		require.True(t, apex.ApexBridgeProcessesRunning())
@@ -670,4 +671,145 @@ func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
 	require.Equal(t, expectedFee, bitcoinBalanceSats(t, ctx, btc, btc.FeeAddress()),
 		"fee address: %d before, %d payouts of %d sat, %d sat of network fees and anchors over %d batches",
 		feeBefore, len(payouts), feeAddrBridging, costSats, len(spends))
+}
+
+// Test_SkylineBitcoin_ForceFullBatch sends three times more Prime -> Bitcoin requests at once than
+// fit in one batch and checks that the bridge splits them into sequential batches, none over the
+// limit, that pay every receiver exactly once.
+//
+// Blade closes a batch when it is full or, with fewer requests, on a timeout. So the first batch may
+// be partial, but the others wait while it settles on Bitcoin: with 3 limits of requests, at least
+// two batches must be full.
+func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	const (
+		senders           = 5 // they send in parallel, so that they do not share UTXOs on Prime
+		requestsPerSender = 3
+		requests          = senders * requestsPerSender
+		maxPerBatch       = cardanofw.BitcoinMaxTxsPerBatch
+		depositSats       = int64(1_000_000)
+		numRetries        = 150
+		waitTime          = 10 * time.Second
+	)
+
+	require.Equal(t, 3*maxPerBatch, requests)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, senders)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
+
+	toPrime, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
+	require.NoError(t, err)
+
+	toBitcoin, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, cardanofw.WBTCTokenID)
+	require.NoError(t, err)
+
+	// every sender gets its wBTC on Prime
+	deposits, depositsCtx := errgroup.WithContext(ctx)
+
+	for _, user := range apex.Users[:senders] {
+		deposits.Go(func() error {
+			if _, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+				Context:          depositsCtx,
+				SourceChain:      cardanofw.ChainIDBitcoin,
+				DestinationChain: cardanofw.ChainIDPrime,
+				Sender:           user,
+				WeiAmount:        sats(depositSats),
+				SrcTokenID:       cardanofw.BTCTokenID,
+				Receivers:        []*cardanofw.TestApexUser{user},
+				TokensInfo:       toPrime,
+			}); err != nil {
+				return err
+			}
+
+			return apex.WaitForExactAmount(depositsCtx, user, cardanofw.ChainIDPrime, sats(depositSats),
+				numRetries, waitTime, toPrime.DstTokenName)
+		})
+	}
+
+	require.NoError(t, deposits.Wait())
+
+	// every request has a receiver and an amount of its own, so that a payout tells which one it is
+	receivers := make([]*cardanofw.TestApexUser, requests)
+	amounts := make([]int64, requests)
+
+	for i := range receivers {
+		addr, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
+		require.NoError(t, err)
+
+		receivers[i] = &cardanofw.TestApexUser{HasBitcoinWallet: true, BitcoinAddress: addr}
+		amounts[i] = 100_000 + int64(i)*100
+	}
+
+	submits, submitsCtx := errgroup.WithContext(ctx)
+
+	for s, user := range apex.Users[:senders] {
+		submits.Go(func() error {
+			for i := s * requestsPerSender; i < (s+1)*requestsPerSender; i++ {
+				txHash, err := apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+					Context:          submitsCtx,
+					SourceChain:      cardanofw.ChainIDPrime,
+					DestinationChain: cardanofw.ChainIDBitcoin,
+					Sender:           user,
+					WeiAmount:        sats(amounts[i]),
+					SrcTokenID:       cardanofw.WBTCTokenID,
+					Receivers:        []*cardanofw.TestApexUser{receivers[i]},
+					TokensInfo:       toBitcoin,
+				})
+				if err != nil {
+					return fmt.Errorf("request %d: %w", i, err)
+				}
+
+				fmt.Printf("%s request %d of %d sat sent. hash: %s\n", time.Now().UTC().Format(time.TimeOnly), i, amounts[i], txHash)
+			}
+
+			return nil
+		})
+	}
+
+	require.NoError(t, submits.Wait())
+
+	for i, receiver := range receivers {
+		require.NoError(t, apex.WaitForExactAmount(ctx, receiver, cardanofw.ChainIDBitcoin, sats(amounts[i]),
+			numRetries, waitTime, toBitcoin.DstTokenName), "request %d", i)
+	}
+
+	spends, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+
+	var (
+		paid        []int64
+		fullBatches int
+		lastID      uint64
+	)
+
+	for _, spend := range spends {
+		fmt.Printf("bridge spend %s at %d: batch tags %v, payouts %v\n",
+			spend.TxID, spend.Height, spend.BatchTags, spend.PayoutSats)
+
+		require.Empty(t, spend.CancelTags, "%s cancels a batch", spend.TxID)
+		require.Len(t, spend.BatchTags, 1, "%s must carry one SKYB tag", spend.TxID)
+		require.Equal(t, lastID+1, spend.BatchTags[0], "%s: the batches must be sequential", spend.TxID)
+		require.LessOrEqual(t, len(spend.PayoutSats), maxPerBatch, "%s pays more requests than a batch may have", spend.TxID)
+
+		lastID = spend.BatchTags[0]
+		paid = append(paid, spend.PayoutSats...)
+
+		if len(spend.PayoutSats) == maxPerBatch {
+			fullBatches++
+		}
+	}
+
+	require.ElementsMatch(t, amounts, paid, "every request must be paid exactly once")
+	require.GreaterOrEqual(t, fullBatches, 2, "the waiting requests must fill the batches")
 }

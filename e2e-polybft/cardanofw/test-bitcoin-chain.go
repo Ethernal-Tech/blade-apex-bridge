@@ -30,6 +30,9 @@ import (
 )
 
 const (
+	// BitcoinMaxTxsPerBatch is the most bridging requests Blade puts in one Bitcoin batch.
+	BitcoinMaxTxsPerBatch = 5
+
 	bitcoinBTCNodeAuthEnv = "APEX_E2E_BTC_NODE_AUTH"
 
 	defaultBitcoinPremineSats        = int64(100_000_000) // 1 BTC per user
