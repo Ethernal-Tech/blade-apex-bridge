@@ -27,6 +27,7 @@ import (
 	carsendtx "github.com/Ethernal-Tech/cardano-infrastructure/sendtx"
 	carwallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	solanawallet "github.com/Ethernal-Tech/solana-infrastructure/wallet"
+	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -46,6 +47,8 @@ const (
 	defaultBitcoinMaxAmountSats      = uint64(100_000_000) // 1 BTC per transfer
 	defaultBitcoinConfirmationBlocks = uint(2)
 	defaultBitcoinFeeRateSatPerVB    = 2 // fixed, a fresh regtest chain has no fee estimate
+
+	rawPaymentFeeRateFactor = 5
 
 	// the bridge contract getter that returns the keys every validator registered for a chain
 	getValidatorsChainDataMethod = "getValidatorsChainData"
@@ -767,6 +770,51 @@ func (bc *TestBitcoinChain) SendDeposit(params BridgingRequestParams, opts Bitco
 	}
 
 	return txid.String(), nil
+}
+
+// SendRawPayment pays each receiver from the key's address, in order, and adds a zero value output
+// for each of the scripts. Unlike BridgingRequest and SendTx it checks nothing, so it builds the
+// payments the bridge must refuse. It returns the transaction, whose outputs to the sender are the
+// change.
+func (bc *TestBitcoinChain) SendRawPayment(
+	ctx context.Context, privateKey string, receivers []btcsendtx.SendReceiver, scripts ...[]byte,
+) (*wire.MsgTx, error) {
+	if bc.node == nil {
+		return nil, errBitcoinNodeNotRunning
+	}
+
+	sender, err := btcfw.NewWalletFromHex(privateKey, bc.config.Network)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := btcsendtx.CreateSendTx(ctx, bc.node.Provider(), btcsendtx.SendTxDto{
+		Network:          bc.config.Network,
+		SenderAddr:       sender.Address(),
+		SenderTaprootKey: sender.InternalKey(),
+		Receivers:        receivers,
+		// the fee is worked out before the scripts are added, so it must leave room for them
+		FeeRate: btcprovider.FeeRate(rawPaymentFeeRateFactor * bc.config.DepositFeeRate),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create payment: %w", err)
+	}
+
+	for _, script := range scripts {
+		tx.Packet.UnsignedTx.AddTxOut(wire.NewTxOut(0, script))
+		tx.Packet.Outputs = append(tx.Packet.Outputs, psbt.POutput{})
+	}
+
+	signed, err := sender.SignPSBT(tx.Packet)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := bc.node.Provider().Broadcast(ctx, signed); err != nil {
+		return nil, fmt.Errorf("broadcast payment: %w", err)
+	}
+
+	return signed, nil
 }
 
 // FundHotWallet sends weiAmount from the key's address to the bridging address as a hot wallet
