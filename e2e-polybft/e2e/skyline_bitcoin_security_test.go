@@ -58,14 +58,7 @@ func Test_SkylineBitcoin_NoTimeBasedFailure(t *testing.T) {
 		return txids
 	}
 
-	var stuck []string
-
-	require.Eventually(t, func() bool {
-		stuck = mempool()
-
-		return len(stuck) > 0
-	}, 10*time.Minute, time.Second, "the relayer has not submitted the batch")
-	require.Len(t, stuck, 1)
+	stuck := []string{waitForStuckBatch(t, ctx, btc)}
 
 	batchID, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
 	require.NoError(t, err)

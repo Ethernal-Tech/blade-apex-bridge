@@ -76,6 +76,34 @@ func requestBitcoinPayout(
 	return payout
 }
 
+// waitForStuckBatch mines empty blocks until the relayer has submitted a batch, and returns its txid.
+// The batch stays in the mempool. The blocks are needed: the batchers build nothing while the height of
+// the chain is near a multiple of their rounding threshold, so on a chain that stands still at such a
+// height there would never be a batch. The background miner must be stopped.
+func waitForStuckBatch(t *testing.T, ctx context.Context, btc *cardanofw.TestBitcoinChain) string {
+	t.Helper()
+
+	node := btc.Node()
+
+	for start := time.Now().UTC(); time.Since(start) < 10*time.Minute; time.Sleep(btcfw.DefaultMineInterval) {
+		mempool, err := node.Mempool(ctx)
+		require.NoError(t, err)
+
+		if len(mempool) > 0 {
+			require.Len(t, mempool, 1, "only the batch may be in the mempool")
+
+			return mempool[0]
+		}
+
+		_, err = node.MineOnly(ctx, nil)
+		require.NoError(t, err)
+	}
+
+	require.FailNow(t, "the relayer has not submitted a batch")
+
+	return ""
+}
+
 func waitForBitcoinPayout(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, payout bitcoinPayout) {
 	t.Helper()
 
