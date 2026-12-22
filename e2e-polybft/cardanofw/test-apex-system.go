@@ -901,6 +901,13 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 		}
 
 		if a.Config.TempoConfig != nil && a.Config.TempoConfig.IsEnabled {
+			if a.Config.TempoConfig.BridgeCurrency {
+				// Tempo <-> Cardano = pathUSD <-> cPathUSD
+				addEvmChainCurrencyToCardano(
+					ChainIDTempo, &a.TempoInfo,
+					PathUSDTokenID, PathUSDTokenName, CPathUSDTokenID, CPathUSDTokenName)
+			}
+
 			a.addTempoDirections()
 		}
 
@@ -3021,22 +3028,28 @@ func (a *ApexSystem) GetChainIDsDefaultConfigPath() string {
 	return filepath.Join(a.chainIDConfigPath, ChainIDsConfigFileName)
 }
 
-// addTempoDirections adds the Tempo directions. Only AP3X is bridged to Tempo: AP3X on Prime, Vector
-// and Nexus <-> tAP3X minted on Tempo. The Tempo currency (a USD stablecoin) pays the fees and has no
-// direction, since stablecoins are never bridged.
+// addTempoDirections adds the AP3X directions of Tempo: AP3X on Prime, Vector and Nexus <-> tAP3X
+// minted on Tempo. The Tempo currency (a USD stablecoin) pays the fees; it has a direction only when
+// TempoConfig.BridgeCurrency added pathUSD <-> cPathUSD before, which this keeps.
 func (a *ApexSystem) addTempoDirections() {
-	a.TempoInfo.DestChain = map[ChainID][]Direction{}
-	a.TempoInfo.Tokens = map[uint16]Token{
-		PathUSDTokenID: { // currency token on Tempo - required by validatorcomponents
-			ChainSpecific:     cardanowallet.AdaTokenName,
-			LockUnlock:        true,
-			IsWrappedCurrency: false,
-		},
-		TAP3XTokenID: {
-			ChainSpecific:     "",
-			LockUnlock:        false,
-			IsWrappedCurrency: true,
-		},
+	if a.TempoInfo.DestChain == nil {
+		a.TempoInfo.DestChain = map[ChainID][]Direction{}
+	}
+
+	if a.TempoInfo.Tokens == nil {
+		a.TempoInfo.Tokens = map[uint16]Token{}
+	}
+
+	// currency token on Tempo - required by validatorcomponents
+	a.TempoInfo.Tokens[PathUSDTokenID] = Token{
+		ChainSpecific:     cardanowallet.AdaTokenName,
+		LockUnlock:        true,
+		IsWrappedCurrency: false,
+	}
+	a.TempoInfo.Tokens[TAP3XTokenID] = Token{
+		ChainSpecific:     "",
+		LockUnlock:        false,
+		IsWrappedCurrency: true,
 	}
 
 	// the AP3X held by the Prime and Vector bridging addresses is tracked, as for sAP3X on Solana

@@ -204,6 +204,52 @@ func Test_SkylineTempo_AP3XBridging(t *testing.T) {
 	}
 }
 
+// Test_SkylineTempo_CurrencyBridging bridges the Tempo currency to Cardano and back (pathUSD <->
+// cPathUSD). Production bridges only AP3X to Tempo for now, but bridging the currency stays supported
+// and is enabled by configuration (TempoConfig.BridgeCurrency), so this keeps it covered.
+func Test_SkylineTempo_CurrencyBridging(t *testing.T) {
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	tempoConfig := cardanofw.NewTempoChainConfig(true)
+	tempoConfig.BridgeCurrency = true
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithTempoConfig(tempoConfig),
+		cardanofw.WithUserCnt(1),
+	)
+
+	defer require.True(t, apex.ApexBridgeProcessesRunning())
+
+	user := apex.Users[0]
+
+	t.Run("Tempo to Cardano: pathUSD to cPathUSD", func(t *testing.T) {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDTempo, cardanofw.ChainIDCardano,
+			cardanofw.DfmToWei(big.NewInt(10_000_000)), cardanofw.PathUSDTokenID, true)
+	})
+
+	t.Run("Cardano to Tempo: cPathUSD to pathUSD", func(t *testing.T) {
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDCardano, cardanofw.ChainIDTempo,
+			cardanofw.DfmToWei(big.NewInt(5_000_000)), cardanofw.CPathUSDTokenID, true)
+	})
+
+	t.Run("Prime to Tempo and back: AP3X to tAP3X next to the currency", func(t *testing.T) {
+		amount := cardanofw.DfmToWei(big.NewInt(10_000_000))
+
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDPrime, cardanofw.ChainIDTempo,
+			amount, cardanofw.AP3XTokenID, true)
+
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, user, cardanofw.ChainIDTempo, cardanofw.ChainIDPrime,
+			new(big.Int).Div(amount, big.NewInt(2)), cardanofw.TAP3XTokenID, true)
+	})
+}
+
 // Test_SkylineTempo_RefundsAndGatewayAdmin covers what the bridge does around a Tempo gateway that
 // cannot pay out: the oracles refund a Vector to Tempo request when the receiver cannot be credited or
 // the gateway is paused, sendtx from a paused gateway fails, and the relayer holds a batch the gateway
