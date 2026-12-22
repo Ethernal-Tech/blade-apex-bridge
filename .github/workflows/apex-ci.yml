@@ -8,6 +8,7 @@ on: # yamllint disable-line rule:truthy
     branches:
       - develop
       - feat/skyline
+      - feat/skyline-tempo
   pull_request:
   workflow_dispatch:
     inputs:
@@ -47,6 +48,10 @@ on: # yamllint disable-line rule:truthy
         description: E2E Skyline Solana Tests
         type: boolean
         default: true
+      e2e_skyline_tempo_test:
+        description: E2E Skyline Tempo Tests (needs an apex_bridge_ref with Tempo support)
+        type: boolean
+        default: false
       e2e_apex_skip_redundant_tests:
         description: E2E ApexBridge Skip Redundant Tests
         type: boolean
@@ -89,6 +94,11 @@ on: # yamllint disable-line rule:truthy
         description: E2E Skyline Solana Tests
         type: boolean
         required: true
+      e2e_skyline_tempo_test:
+        description: E2E Skyline Tempo Tests (needs an apex_bridge_ref with Tempo support)
+        type: boolean
+        required: false
+        default: false
       e2e_dynamic_validators_test:
         description: E2E Dynamic Validators Tests
         type: boolean
@@ -139,6 +149,9 @@ on: # yamllint disable-line rule:truthy
       e2e_skyline_solana_test:
         description: E2E Skyline Solana Tests output
         value: ${{ jobs.e2e_skyline_solana_test.outputs.workflow_output }}
+      e2e_skyline_tempo_test:
+        description: E2E Skyline Tempo Tests output
+        value: ${{ jobs.e2e_skyline_tempo_test.outputs.workflow_output }}
       e2e_dynamic_validators_test:
         description: E2E Dynamic Validators Tests output
         value: ${{ jobs.e2e_dynamic_validators_test.outputs.workflow_output }}
@@ -170,12 +183,16 @@ jobs:
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               if [[ "${{ github.base_ref }}" == "feat/skyline" ]]; then
                 echo "apex_bridge_ref=feat/skyline" >> $GITHUB_OUTPUT
+              elif [[ "${{ github.base_ref }}" == "feat/skyline-tempo" ]]; then
+                echo "apex_bridge_ref=feat/skyline-tempo" >> $GITHUB_OUTPUT
               else
                 echo "apex_bridge_ref=main" >> $GITHUB_OUTPUT
               fi
             else
               if [[ "${{ github.ref }}" == "refs/heads/feat/skyline" ]]; then
                 echo "apex_bridge_ref=feat/skyline" >> $GITHUB_OUTPUT
+              elif [[ "${{ github.ref }}" == "refs/heads/feat/skyline-tempo" ]]; then
+                echo "apex_bridge_ref=feat/skyline-tempo" >> $GITHUB_OUTPUT
               else
                 echo "apex_bridge_ref=main" >> $GITHUB_OUTPUT
               fi
@@ -437,6 +454,30 @@ jobs:
     with:
       apex_bridge_ref: feat/skyline
       blade_apex_bridge_ref: feat/skyline
+      e2e_apex_skip_redundant_tests: false
+    secrets:
+      PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+  e2e_skyline_tempo_test:
+    name: E2E Skyline Tempo Tests
+    uses: ./.github/workflows/e2e-skyline-tempo-test.yml
+    needs: [inputs_check, build_blade]
+    if: |
+      inputs.e2e_skyline_tempo_test ||
+      (github.event_name == 'pull_request' && github.base_ref == 'feat/skyline-tempo')
+    with:
+      apex_bridge_ref: ${{ needs.inputs_check.outputs.apex_bridge_ref }}
+      blade_apex_bridge_ref: ${{ needs.inputs_check.outputs.blade_apex_bridge_ref }}
+      e2e_apex_skip_redundant_tests: ${{ needs.inputs_check.outputs.skip_redundant_tests }}
+    secrets:
+      PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+  e2e_skyline_tempo_test_push:
+    name: E2E Skyline Tempo Tests (push on feat/skyline-tempo branch)
+    uses: ./.github/workflows/e2e-skyline-tempo-test.yml
+    needs: build_blade
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/skyline-tempo')
+    with:
+      apex_bridge_ref: feat/skyline-tempo
+      blade_apex_bridge_ref: feat/skyline-tempo
       e2e_apex_skip_redundant_tests: false
     secrets:
       PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
