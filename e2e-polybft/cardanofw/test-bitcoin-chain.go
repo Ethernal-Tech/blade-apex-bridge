@@ -27,9 +27,13 @@ import (
 	carsendtx "github.com/Ethernal-Tech/cardano-infrastructure/sendtx"
 	carwallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
 	solanawallet "github.com/Ethernal-Tech/solana-infrastructure/wallet"
+	"github.com/btcsuite/btcd/wire/v2"
 )
 
 const (
+	// BitcoinMaxTxsPerBatch is the most bridging requests Blade puts in one Bitcoin batch.
+	BitcoinMaxTxsPerBatch = 5
+
 	bitcoinBTCNodeAuthEnv = "APEX_E2E_BTC_NODE_AUTH"
 
 	defaultBitcoinPremineSats        = int64(100_000_000) // 1 BTC per user
@@ -681,10 +685,27 @@ func newBitcoinDeposit(params BridgingRequestParams) (bitcoinDeposit, error) {
 	return deposit, nil
 }
 
+// BitcoinDepositOptions changes how SendDeposit builds a deposit. The zero value is the deposit
+// BridgingRequest sends.
+type BitcoinDepositOptions struct {
+	// FeeRate is the fee rate in sat/vB; zero means DepositFeeRate of the chain config.
+	FeeRate float64
+	// NoRBFSignal makes every input final, so the deposit does not signal BIP125 replaceability:
+	// only a node with full RBF replaces it.
+	NoRBFSignal bool
+}
+
 // BridgingRequest sends a deposit with a SKY note from the sender to the bridging address and
 // returns the txid. The deposit has one receiver. It is built with the bitcoin-infrastructure
 // sendtx library and broadcast through the node; mining it is left to the miner or the test.
 func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (string, error) {
+	return bc.SendDeposit(params, BitcoinDepositOptions{})
+}
+
+// SendDeposit is BridgingRequest with options. It spends confirmed coins only and ignores the
+// mempool, so a second deposit of a sender with a single coin conflicts with an unconfirmed first
+// one: with a higher fee it replaces it.
+func (bc *TestBitcoinChain) SendDeposit(params BridgingRequestParams, opts BitcoinDepositOptions) (string, error) {
 	if bc.node == nil {
 		return "", errBitcoinNodeNotRunning
 	}
@@ -708,6 +729,11 @@ func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (strin
 		ctx = context.Background()
 	}
 
+	feeRate := opts.FeeRate
+	if feeRate == 0 {
+		feeRate = bc.config.DepositFeeRate
+	}
+
 	tx, err := btcsendtx.CreateBridgingTx(ctx, bc.node.Provider(), btcsendtx.BridgingTxDto{
 		Network:          bc.config.Network,
 		SenderAddr:       sender.Address(),
@@ -718,10 +744,16 @@ func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (strin
 		Amount:           deposit.Amount,
 		BridgingFee:      deposit.BridgingFee,
 		OperationFee:     deposit.OperationFee,
-		FeeRate:          btcprovider.FeeRate(bc.config.DepositFeeRate),
+		FeeRate:          btcprovider.FeeRate(feeRate),
 	})
 	if err != nil {
 		return "", fmt.Errorf("create deposit: %w", err)
+	}
+
+	if opts.NoRBFSignal {
+		for _, in := range tx.Packet.UnsignedTx.TxIn {
+			in.Sequence = wire.MaxTxInSequenceNum
+		}
 	}
 
 	signed, err := sender.SignPSBT(tx.Packet)

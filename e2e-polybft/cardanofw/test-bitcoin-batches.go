@@ -28,10 +28,16 @@ type BitcoinBridgeSpend struct {
 	OutputSats int64
 	AnchorSats int64
 
+	// BridgeInputs counts its inputs from the bridging address.
+	BridgeInputs  int
 	BridgeInSats  int64
 	BridgeOutSats int64
 	FeeInSats     int64
 	FeeOutSats    int64
+
+	// PayoutSats are the values of its outputs to receivers: every output that is not a data
+	// output, the anchor, or change to the bridging or the fee address.
+	PayoutSats []int64
 }
 
 // NetworkFeeSats is what the transaction pays the miners: its inputs less its outputs.
@@ -110,6 +116,7 @@ func (bc *TestBitcoinChain) BridgeSpends(ctx context.Context) ([]BitcoinBridgeSp
 
 				switch {
 				case bytes.Equal(script, bridgeScript):
+					spend.BridgeInputs++
 					spend.BridgeInSats += value
 					isBridgeSpend = true
 				case bytes.Equal(script, feeScript):
@@ -147,6 +154,8 @@ func (bc *TestBitcoinChain) BridgeSpends(ctx context.Context) ([]BitcoinBridgeSp
 					spend.BridgeOutSats += value
 				case bytes.Equal(script, feeScript):
 					spend.FeeOutSats += value
+				default:
+					spend.PayoutSats = append(spend.PayoutSats, value)
 				}
 			}
 

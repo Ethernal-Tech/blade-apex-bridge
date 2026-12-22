@@ -41,17 +41,21 @@ E2E_TESTS=true E2E_LOGS=true \
 
 `make test-e2e-skyline-bitcoin` runs every `SkylineBitcoin_` test.
 
+`AllDirections` also starts Solana, so it needs the Solana CLI (`solana-test-validator`) like the
+`SkylineSolana_` tests.
+
 ## Run them in CI
 
 The `ApexBridge CI` workflow (`apex-ci.yml`) runs them through `e2e-skyline-bitcoin-test.yml`:
 
 - on every PR into `feat/btc-integration` or `feat/skyline`, without the long tests
-  (`SKIP_E2E_REDUNDANT_TESTS=true` skips `ValidScenarios` and `LiquidityInvariant`);
+  (`SKIP_E2E_REDUNDANT_TESTS=true` skips `ValidScenarios`, `LiquidityInvariant`,
+  `ForceFullBatch`, `AllDirections` and `Consolidation`);
 - on a push to `feat/skyline` and in the Skyline nightly, with the long tests;
 - by hand, with `e2e_skyline_bitcoin_test` on. Untick `e2e_apex_skip_redundant_tests` for the long
   tests, and set `apex_bridge_ref` to an `apex-bridge` branch that has Bitcoin.
 
-The bitcoind RPC password is random for each run, and the node is regtest-only and listens on the loopback interface only. The library passes it with `-rpcpassword`, so it shows on the bitcoind command line. `e2e-bridge-data-tmp-*` holds the node credentials while Bitcoin is switched on, so do not upload it as a CI artifact.
+The bitcoind RPC password is random for each run, and the node is regtest-only and listens on the loopback interface only. The library passes it with `-rpcpassword`, so it shows on the bitcoind command line. The `bridging-configs` folders in `e2e-bridge-data-tmp-*` hold the node credentials while Bitcoin is switched on, so CI uploads that data (the validator, relayer and indexer logs and databases, artifact `e2e-skyline-bitcoin-data`) without them.
 
 ## Validator components and Bitcoin
 

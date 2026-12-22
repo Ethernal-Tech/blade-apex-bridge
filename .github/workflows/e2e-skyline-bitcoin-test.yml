@@ -81,6 +81,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Install Solana CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.2.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Verify Solana toolchain
+        run: solana --version
       - name: Install Bitcoin Core
         # The script pins the release's SHA256 and checks the builder signatures. It comes from the
         # bitcoin-infrastructure version in go.mod.
@@ -129,5 +135,14 @@ jobs:
           name: e2e-skyline-bitcoin-logs
           path: e2e-logs-*/
           retention-days: 30
-      # e2e-bridge-data-tmp-* is not archived: it holds the bitcoind RPC credentials
+      # the validator, relayer and indexer logs and dbs; the configs hold the bitcoind RPC credentials
       # (see e2e-polybft/btcfw/README.md)
+      - name: Archive e2e skyline bitcoin data
+        if: always()
+        uses: actions/upload-artifact@v4.3.0
+        with:
+          name: e2e-skyline-bitcoin-data
+          path: |
+            e2e-bridge-data-tmp-*/
+            !e2e-bridge-data-tmp-*/**/bridging-configs/**
+          retention-days: 3
