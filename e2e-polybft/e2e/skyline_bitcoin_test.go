@@ -22,6 +22,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 )
@@ -765,6 +766,7 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 	// every request has a receiver and an amount of its own, so that a payout tells which one it is
 	receivers := make([]*cardanofw.TestApexUser, requests)
 	amounts := make([]int64, requests)
+	txHashes := make([]string, requests)
 
 	for i := range receivers {
 		addr, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
@@ -798,6 +800,8 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 					return fmt.Errorf("request %d: %w", i, err)
 				}
 
+				txHashes[i] = txHash
+
 				fmt.Printf("%s request %d of %d sat sent. hash: %s\n", time.Now().UTC().Format(time.TimeOnly), i, amounts[i], txHash)
 			}
 
@@ -807,11 +811,18 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 
 	require.NoError(t, submits.Wait())
 
-	require.Eventually(t, func() bool {
-		nonce, err := apex.GetLastConfirmedTxNonce(cardanofw.ChainIDBitcoin)
+	var nonce uint64
+
+	if !assert.Eventually(t, func() bool {
+		var err error
+
+		nonce, err = apex.GetLastConfirmedTxNonce(cardanofw.ChainIDBitcoin)
 
 		return err == nil && nonce == nonceBefore+requests
-	}, 10*time.Minute, 2*time.Second, "Blade has not confirmed all %d requests", requests)
+	}, 10*time.Minute, 2*time.Second) {
+		printPrimeRequests(t, ctx, apex, txHashes)
+		require.FailNow(t, "Blade has not confirmed every request", "%d of %d confirmed", nonce-nonceBefore, requests)
+	}
 
 	settled, err := btc.BridgeSpends(ctx)
 	require.NoError(t, err)
@@ -854,6 +865,41 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 
 	require.ElementsMatch(t, amounts, paid, "every request must be paid exactly once")
 	require.GreaterOrEqual(t, fullBatches, 2, "the waiting requests must fill the batches")
+}
+
+// printPrimeRequests prints for each request from Prime what the bridge knows of it and whether its
+// transaction is still on Prime. It tells a request the bridge has missed from one that a fork of the
+// local Prime chain has dropped after it was sent.
+func printPrimeRequests(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, txHashes []string) {
+	t.Helper()
+
+	apiURL, err := apex.GetBridgingAPI()
+	require.NoError(t, err)
+
+	provider := cardanowallet.NewTxProviderOgmios(apex.PrimeInfo.OgmiosURL)
+	defer provider.Dispose()
+
+	for i, txHash := range txHashes {
+		var status string
+
+		state, err := cardanofw.GetBridgingRequestState(ctx, fmt.Sprintf("%s/api/BridgingRequestState/Get?chainId=%s&txHash=%s",
+			apiURL, cardanofw.ChainIDPrime, txHash), "test_api_key")
+		if err != nil {
+			status = err.Error()
+		} else {
+			status = state.Status
+		}
+
+		onPrime := false
+
+		for _, addr := range apex.PrimeInfo.MultisigAddr {
+			if onPrime, err = cardanowallet.IsTxInUtxos(ctx, provider, addr, txHash); onPrime {
+				break
+			}
+		}
+
+		fmt.Printf("request %d %s: bridge state %q, on Prime %t (err %v)\n", i, txHash, status, onPrime, err)
+	}
 }
 
 // Test_SkylineBitcoin_AllDirections bridges BTC to wBTC on every kind of chain Bitcoin is connected
