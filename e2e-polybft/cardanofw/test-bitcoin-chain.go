@@ -36,8 +36,10 @@ const (
 	defaultBitcoinAdminFundSats      = int64(1_000_000_000)
 	defaultBitcoinRelayerFundSats    = int64(10_000_000)
 	defaultBitcoinFeeAddrFundSats    = int64(100_000_000)
-	defaultBitcoinMaxFeeRateKvB      = int64(100_000) // 100 sat/vB
+	defaultBitcoinFundSats           = int64(10_000_000) // 0.1 BTC in the bridging address
+	defaultBitcoinMaxFeeRateKvB      = int64(100_000)    // 100 sat/vB
 	defaultBitcoinMaxBoostFeeSats    = int64(100_000)
+	defaultBitcoinMaxAmountSats      = uint64(100_000_000) // 1 BTC per transfer
 	defaultBitcoinConfirmationBlocks = uint(2)
 	defaultBitcoinFeeRateSatPerVB    = 2 // fixed, a fresh regtest chain has no fee estimate
 
@@ -116,6 +118,12 @@ type TestBitcoinChainConfig struct {
 	RelayerFundSats   int64
 	FeeAddrFundSats   int64
 
+	// FundAmount is what FundWallets sends from the admin to the bridging address as a hot wallet
+	// increment when Bitcoin is in the validator components, like FundAmount of the other chains.
+	// It is the liquidity of the bridge on Bitcoin: a batch toward Bitcoin also moves
+	// FeeAddrBridging of every request from the bridging address to the fee address, so BTC that
+	// was only deposited and then bridged back is not enough. Zero or nil sends nothing.
+	FundAmount             *big.Int // in wei
 	InitialHotWalletAmount *big.Int // in wei
 	MinBridgingFee         *big.Int // in wei
 	MinBridgingAmount      *big.Int // in wei
@@ -128,6 +136,10 @@ type TestBitcoinChainConfig struct {
 	// the caps of the batcher and the relayer's boost, passed to generate-configs
 	MaxFeeRateSatPerKvB int64
 	MaxBoostFeeSats     int64
+
+	// MaxAmountAllowedToBridgeSats is the per-transfer cap of the chain in satoshis, passed to
+	// generate-configs: the oracle refuses a deposit that pays more and a payout above it.
+	MaxAmountAllowedToBridgeSats uint64
 
 	// DepositFeeRate is the fee rate in sat/vB of the deposits the framework builds. A fresh
 	// regtest chain has no fee estimate, so a rate must be given.
@@ -156,6 +168,7 @@ func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
 		AdminFundSats:          defaultBitcoinAdminFundSats,
 		RelayerFundSats:        defaultBitcoinRelayerFundSats,
 		FeeAddrFundSats:        defaultBitcoinFeeAddrFundSats,
+		FundAmount:             SatToWei(big.NewInt(defaultBitcoinFundSats)),
 		InitialHotWalletAmount: big.NewInt(0),
 		MinBridgingFee:         SatToWei(big.NewInt(1_000)),
 		MinBridgingAmount:      SatToWei(big.NewInt(1_000)),
@@ -165,7 +178,9 @@ func NewBitcoinChainConfig(enabled bool) *TestBitcoinChainConfig {
 		TreasuryAddress:        treasury,
 		MaxFeeRateSatPerKvB:    defaultBitcoinMaxFeeRateKvB,
 		MaxBoostFeeSats:        defaultBitcoinMaxBoostFeeSats,
-		DepositFeeRate:         defaultBitcoinFeeRateSatPerVB,
+
+		MaxAmountAllowedToBridgeSats: defaultBitcoinMaxAmountSats,
+		DepositFeeRate:               defaultBitcoinFeeRateSatPerVB,
 	}
 }
 
@@ -464,6 +479,19 @@ func (bc *TestBitcoinChain) FundWallets(ctx context.Context) error {
 		return fmt.Errorf("fund relayer: %w", err)
 	}
 
+	// the bridging address is funded like the multisig, gateway or program of the other chains;
+	// the indexer starts at genesis (no anchor), so the oracle sees this increment once it starts
+	if bc.config.FundAmount != nil && bc.config.FundAmount.Sign() > 0 {
+		txid, err := bc.FundHotWallet(ctx, bc.admin.PrivateKeyHex(), bc.config.FundAmount)
+		if err != nil {
+			return fmt.Errorf("fund bridging address: %w", err)
+		}
+
+		if err := bc.node.ConfirmTx(ctx, txid); err != nil {
+			return fmt.Errorf("confirm bridging address funding: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -513,6 +541,7 @@ func (bc *TestBitcoinChain) GenerateChainConfigs(_ int, validator *TestApexValid
 		"--btc-confirmations", strconv.FormatUint(uint64(bc.config.ConfirmationBlockCount), 10),
 		"--btc-max-fee-rate", strconv.FormatInt(bc.config.MaxFeeRateSatPerKvB, 10),
 		"--btc-max-boost-fee-sats", strconv.FormatInt(bc.config.MaxBoostFeeSats, 10),
+		"--btc-max-amount-allowed-to-bridge-sats", strconv.FormatUint(bc.config.MaxAmountAllowedToBridgeSats, 10),
 		"--btc-min-fee-for-bridging", strconv.FormatUint(minBridgingFee, 10),
 		"--btc-fee-addr-bridging-amount", strconv.FormatUint(feeAddrBridging, 10),
 		treasuryAddressFlag, bc.config.TreasuryAddress,
@@ -582,11 +611,22 @@ func bitcoinBalance(utxos []btcprovider.Utxo) map[string]*big.Int {
 	return map[string]*big.Int{carwallet.AdaTokenName: SatToWei(total)}
 }
 
-// GetAddressBalanceWithTokenName is not supported: BTC is the only token on Bitcoin.
+// GetAddressBalanceWithTokenName returns the BTC balance of the address in wei under tokenName.
+// BTC is the only token on Bitcoin, so tokenName must name it: its chain specific name (the
+// token name the bridging helpers use) or the currency key of GetAddressBalance.
 func (bc *TestBitcoinChain) GetAddressBalanceWithTokenName(
-	_ context.Context, _ string, tokenName string,
+	ctx context.Context, addr string, tokenName string,
 ) (map[string]*big.Int, error) {
-	return nil, fmt.Errorf("bitcoin has no token %q, BTC is the only token", tokenName)
+	if tokenName != BitcoinCurrencyChainSpecific && tokenName != carwallet.AdaTokenName {
+		return nil, fmt.Errorf("bitcoin has no token %q, BTC is the only token", tokenName)
+	}
+
+	balance, err := bc.GetAddressBalance(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]*big.Int{tokenName: balance[carwallet.AdaTokenName]}, nil
 }
 
 // bitcoinDeposit is a bridging request translated to what the sendtx library takes: satoshis and
@@ -692,6 +732,57 @@ func (bc *TestBitcoinChain) BridgingRequest(params BridgingRequestParams) (strin
 	txid, err := bc.node.Provider().Broadcast(ctx, signed)
 	if err != nil {
 		return "", fmt.Errorf("broadcast deposit: %w", err)
+	}
+
+	return txid.String(), nil
+}
+
+// FundHotWallet sends weiAmount from the key's address to the bridging address as a hot wallet
+// increment and returns the txid. On Bitcoin that is a deposit with a fund note, as the
+// apex-bridge bitcoin hot-wallet-increment command sends it: the oracle refunds a plain transfer
+// to the bridging address (no SKY note), so SendTx cannot fund the hot wallet. The note carries
+// no fees and its receiver is not used.
+func (bc *TestBitcoinChain) FundHotWallet(ctx context.Context, privateKey string, weiAmount *big.Int) (string, error) {
+	if bc.node == nil {
+		return "", errBitcoinNodeNotRunning
+	}
+
+	if bc.bridgeAddr == "" {
+		return "", errors.New("bitcoin bridging address is not derived yet")
+	}
+
+	amount, err := weiToSatExact(weiAmount)
+	if err != nil {
+		return "", fmt.Errorf("amount: %w", err)
+	}
+
+	sender, err := btcfw.NewWalletFromHex(privateKey, bc.config.Network)
+	if err != nil {
+		return "", err
+	}
+
+	tx, err := btcsendtx.CreateFundTx(ctx, bc.node.Provider(), btcsendtx.BridgingTxDto{
+		Network:          bc.config.Network,
+		SenderAddr:       sender.Address(),
+		SenderTaprootKey: sender.InternalKey(),
+		BridgeAddr:       bc.bridgeAddr,
+		DstChainID:       ChainIDToInt(bc.ChainID()),
+		Receiver:         btcsendtx.Receiver{Encoding: btcsendtx.EncodingEVM, Bytes: make([]byte, 20)},
+		Amount:           amount,
+		FeeRate:          btcprovider.FeeRate(bc.config.DepositFeeRate),
+	})
+	if err != nil {
+		return "", fmt.Errorf("create fund deposit: %w", err)
+	}
+
+	signed, err := sender.SignPSBT(tx.Packet)
+	if err != nil {
+		return "", err
+	}
+
+	txid, err := bc.node.Provider().Broadcast(ctx, signed)
+	if err != nil {
+		return "", fmt.Errorf("broadcast fund deposit: %w", err)
 	}
 
 	return txid.String(), nil

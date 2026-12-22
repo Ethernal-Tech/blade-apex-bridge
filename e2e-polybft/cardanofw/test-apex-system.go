@@ -143,6 +143,10 @@ type ApexSystem struct {
 
 	chains []ITestApexChain
 
+	// ChainTokensAddr is the ChainTokens contract deployed on Blade, which keeps the token
+	// quantity of every chain.
+	ChainTokensAddr string
+
 	PrimeInfo    CardanoChainInfo
 	VectorInfo   CardanoChainInfo
 	CardanoInfo  CardanoChainInfo
@@ -1214,6 +1218,13 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 		}
 	}
 
+	if a.Config.BitcoinConfig != nil && a.Config.BitcoinConfig.IsEnabled {
+		err := a.UpdateChainMaxNumberOfTransactions(ChainIDBitcoin, 5)
+		if err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -1338,6 +1349,13 @@ func (a *ApexSystem) FundChainHotWallet(ctx context.Context, chainID string, wei
 
 	pk, err := chain.GetAdminPrivateKey()
 	if err != nil {
+		return err
+	}
+
+	// a plain transfer to the Bitcoin bridging address is refunded: it needs a fund note
+	if bitcoin, ok := chain.(*TestBitcoinChain); ok {
+		_, err = bitcoin.FundHotWallet(ctx, pk, weiAmount)
+
 		return err
 	}
 
