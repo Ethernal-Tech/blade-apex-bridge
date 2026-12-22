@@ -900,7 +900,7 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 			}
 		}
 
-		if a.Config.TempoConfig != nil && a.Config.TempoConfig.IsEnabled {
+		if a.Config.TempoConfig.IsEnabled {
 			if a.Config.TempoConfig.BridgeCurrency {
 				// Tempo <-> Cardano = pathUSD <-> cPathUSD
 				addEvmChainCurrencyToCardano(
@@ -1299,7 +1299,7 @@ func (a *ApexSystem) InitTxSendChainConfiguration() {
 	setEVM(ChainIDScroll, a.Config.ScrollConfig)
 	setEVM(ChainIDUnichain, a.Config.UnichainConfig)
 
-	if a.Config.TempoConfig != nil && a.Config.TempoConfig.IsEnabled {
+	if a.Config.TempoConfig.IsEnabled {
 		// Tempo amounts are already in 6 decimals, the same as dfm
 		txSenderChainConfigs[ChainIDTempo] = sendtx.ChainConfig{
 			DefaultMinFeeForBridging: a.Config.TempoConfig.MinBridgingFee.Uint64(),

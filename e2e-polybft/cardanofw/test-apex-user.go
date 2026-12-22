@@ -80,7 +80,7 @@ func NewApexNetworkTypes(p ApexNetworkTypesParams) *ApexNetworkTypes {
 		IsArbitrumEnabled: p.ArbitrumConfig != nil && p.ArbitrumConfig.IsEnabled,
 		IsScrollEnabled:   p.ScrollConfig != nil && p.ScrollConfig.IsEnabled,
 		IsUnichainEnabled: p.UnichainConfig != nil && p.UnichainConfig.IsEnabled,
-		IsTempoEnabled:    p.TempoConfig != nil && p.TempoConfig.IsEnabled,
+		IsTempoEnabled:    p.TempoConfig.IsEnabled,
 		IsSolanaEnabled:   solanaIsEnabled,
 	}
 }

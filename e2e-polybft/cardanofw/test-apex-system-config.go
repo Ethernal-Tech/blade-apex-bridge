@@ -368,6 +368,7 @@ func getDefaultApexSystemConfig() *ApexSystemConfig {
 		ArbitrumConfig: NewArbitrumChainConfig(false),
 		ScrollConfig:   NewScrollChainConfig(false),
 		UnichainConfig: NewUnichainChainConfig(false),
+		TempoConfig:    NewTempoChainConfig(false),
 		SolanaConfig:   NewSolanaChainConfig(false),
 
 		UserCnt: 10,
@@ -448,7 +449,7 @@ func (asc *ApexSystemConfig) ServiceCount() int {
 		count++
 	}
 
-	if asc.TempoConfig != nil && asc.TempoConfig.IsEnabled {
+	if asc.TempoConfig.IsEnabled {
 		count++
 	}
 
