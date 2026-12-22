@@ -23,7 +23,7 @@ import (
 
 const (
 	// TempoGatewayBranch is the apex-evm-gateway branch with the Tempo gateway (currency is a TIP-20 token)
-	TempoGatewayBranch = "feat/tempo-gateway"
+	TempoGatewayBranch = "feat/skyline-tempo"
 
 	// TempoGatewayDirEnv names a local apex-evm-gateway checkout of TempoGatewayBranch with compiled
 	// contracts; when set, the Tempo gateway is deployed from it instead of cloning the branch
