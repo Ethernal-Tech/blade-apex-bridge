@@ -201,6 +201,29 @@ func (n *Node) MineTo(ctx context.Context, addr string, blocks int) ([]string, e
 	return hashes, nil
 }
 
+// MineOnly mines one block with exactly the given mempool transactions, parents before children, and
+// returns its hash. Anything else in the mempool stays there, also what arrives during the call. It
+// fails, and mines nothing, when one of the transactions is no longer in the mempool.
+func (n *Node) MineOnly(ctx context.Context, txids []string) (string, error) {
+	if txids == nil {
+		txids = []string{} // the node wants a list, not null
+	}
+
+	var block struct {
+		Hash string `json:"hash"`
+	}
+
+	if err := n.Call(ctx, "generateblock", &block, n.minerAddr, txids); err != nil {
+		return "", fmt.Errorf("generateblock: %w", err)
+	}
+
+	if err := n.Call(ctx, "syncwithvalidationinterfacequeue", nil); err != nil {
+		return "", fmt.Errorf("syncwithvalidationinterfacequeue: %w", err)
+	}
+
+	return block.Hash, nil
+}
+
 // StartMiner starts the background miner goroutine that mines one block every interval. It does
 // nothing when a miner already runs.
 func (n *Node) StartMiner(interval time.Duration) {

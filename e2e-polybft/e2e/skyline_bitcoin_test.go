@@ -418,14 +418,16 @@ func Test_SkylineBitcoin_ValidScenarios(t *testing.T) {
 }
 
 // setupBitcoinSkyline starts the Skyline system with Prime and Bitcoin in the validator
-// components, with userCnt users, and returns it with its Bitcoin chain.
+// components, with userCnt users, and returns it with its Bitcoin chain. nodeArgs are
+// added to the bitcoind command line.
 func setupBitcoinSkyline(
-	t *testing.T, ctx context.Context, confirmations, userCnt uint,
+	t *testing.T, ctx context.Context, confirmations, userCnt uint, nodeArgs ...string,
 ) (*cardanofw.ApexSystem, *cardanofw.TestBitcoinChain) {
 	t.Helper()
 
 	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
 	bitcoinConfig.ConfirmationBlockCount = confirmations
+	bitcoinConfig.ExtraNodeArgs = nodeArgs
 
 	apex := cardanofw.SetupAndRunSkylineBridge(
 		t, ctx,

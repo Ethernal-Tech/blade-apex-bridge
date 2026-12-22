@@ -48,7 +48,8 @@ func Test_SkylineBitcoin_InvalidScenarios(t *testing.T) {
 
 	const userCnt = 11
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, userCnt)
+	// Bitcoin Core 29 relays at most 83 bytes of OP_RETURN script, less than the oversize payload needs
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, userCnt, "-datacarriersize=100")
 
 	defer func() {
 		require.True(t, apex.ApexBridgeProcessesRunning())
@@ -438,14 +439,16 @@ func Test_SkylineBitcoin_RefundTryLimit(t *testing.T) {
 
 	held := map[string]bool{}
 
-	// mineBlock keeps the batches in the mempool out of the block, and the children the relayer adds to
-	// boost them. The miner sees no fee for them, so it leaves them out
-	mineBlock := func() {
-		t.Helper()
+	// tryMineBlock mines a block with everything in the mempool except the batches and the children the
+	// relayer adds to boost them. The block has only what is listed, so a batch that arrives meanwhile
+	// stays out as well
+	tryMineBlock := func() error {
+		mempool, err := node.Mempool(ctx)
+		if err != nil {
+			return err
+		}
 
-		var mempool []string
-
-		require.NoError(t, node.Call(ctx, "getrawmempool", &mempool))
+		var mined []string
 
 		for _, txid := range mempool {
 			if held[txid] {
@@ -453,37 +456,51 @@ func Test_SkylineBitcoin_RefundTryLimit(t *testing.T) {
 			}
 
 			hash, err := chainhash.NewHashFromStr(txid)
-			require.NoError(t, err)
+			if err != nil {
+				return err
+			}
 
 			tx, err := node.Provider().GetTx(ctx, *hash)
-			require.NoError(t, err)
-
-			hold := false
+			if err != nil {
+				return err
+			}
 
 			for _, in := range tx.TxIn {
-				hold = hold || held[in.PreviousOutPoint.Hash.String()]
+				held[txid] = held[txid] || held[in.PreviousOutPoint.Hash.String()]
 			}
 
 			for _, out := range tx.TxOut {
 				if id, ok := txbuilder.ParseBatchTag(out.PkScript); ok {
-					hold = true
+					held[txid] = true
 
 					batches = append(batches, id)
 					fmt.Printf("refund batch %d is kept out of the blocks: %s\n", id, txid)
 				}
 			}
 
-			if hold {
-				entry, err := node.Provider().GetMempoolEntry(ctx, *hash)
-				require.NoError(t, err)
-				require.NoError(t, node.Call(ctx, "prioritisetransaction", nil, txid, 0, -entry.BaseFee))
-
-				held[txid] = true
+			if !held[txid] {
+				mined = append(mined, txid)
 			}
 		}
 
-		_, err := node.Mine(ctx, 1)
-		require.NoError(t, err)
+		_, err = node.MineOnly(ctx, mined)
+
+		return err
+	}
+
+	mineBlock := func() {
+		t.Helper()
+
+		// it fails when the relayer replaces a transaction between the listing and the block
+		require.Eventually(t, func() bool {
+			err := tryMineBlock()
+			if err != nil {
+				fmt.Printf("no block, trying again: %v\n", err)
+			}
+
+			return err == nil
+		}, time.Minute, 200*time.Millisecond)
+
 		time.Sleep(blockInterval)
 	}
 
