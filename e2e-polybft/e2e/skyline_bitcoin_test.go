@@ -677,9 +677,9 @@ func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
 // fit in one batch and checks that the bridge splits them into sequential batches, none over the
 // limit, that pay every receiver exactly once.
 //
-// Blade closes a batch when it is full or, with fewer requests, on a timeout. So the first batch may
-// be partial, but the others wait while it settles on Bitcoin: with 3 limits of requests, at least
-// two batches must be full.
+// Blade closes a batch when it is full or, with fewer requests, on a timeout, so the first batch may
+// be partial. Bitcoin mines no block until Blade has confirmed every request: the first batch cannot
+// settle before that, the other requests wait for it, and at least two batches must be full.
 func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 	if cardanofw.ShouldSkipE2RRedundantTests() {
 		t.Skip()
@@ -751,6 +751,11 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 		amounts[i] = 100_000 + int64(i)*100
 	}
 
+	nonceBefore, err := apex.GetLastConfirmedTxNonce(cardanofw.ChainIDBitcoin)
+	require.NoError(t, err)
+
+	btc.Node().StopMiner()
+
 	submits, submitsCtx := errgroup.WithContext(ctx)
 
 	for s, user := range apex.Users[:senders] {
@@ -778,6 +783,20 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 	}
 
 	require.NoError(t, submits.Wait())
+
+	require.Eventually(t, func() bool {
+		nonce, err := apex.GetLastConfirmedTxNonce(cardanofw.ChainIDBitcoin)
+
+		return err == nil && nonce == nonceBefore+requests
+	}, 10*time.Minute, 2*time.Second, "Blade has not confirmed all %d requests", requests)
+
+	settled, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+	require.Empty(t, settled, "no batch may settle while Bitcoin mines no block")
+
+	fmt.Printf("%s Blade confirmed all %d requests, mining again\n", time.Now().UTC().Format(time.TimeOnly), requests)
+
+	btc.Node().StartMiner(btcfw.DefaultMineInterval)
 
 	for i, receiver := range receivers {
 		require.NoError(t, apex.WaitForExactAmount(ctx, receiver, cardanofw.ChainIDBitcoin, sats(amounts[i]),

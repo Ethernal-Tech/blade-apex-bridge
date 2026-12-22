@@ -16,6 +16,9 @@ import (
 var chainTokenQuantityMethod = abi.MustNewMethod(
 	"function chainTokenQuantity(uint8 chainId) view returns (uint256 quantity)")
 
+var lastConfirmedTxNonceMethod = abi.MustNewMethod(
+	"function lastConfirmedTxNonce(uint8 chainId) view returns (uint64 nonce)")
+
 // GetChainTokenQuantity returns the currency the bridge contract holds for the chain
 // (ChainTokens.chainTokenQuantity), in the chain's own units on Blade (wei for Bitcoin).
 func (a *ApexSystem) GetChainTokenQuantity(chainID ChainID) (*big.Int, error) {
@@ -53,6 +56,22 @@ func (a *ApexSystem) GetLastConfirmedBatchID(chainID ChainID) (uint64, error) {
 	response, err := a.callBridgeContract(contracts.SignedBatches, input)
 	if err != nil {
 		return 0, fmt.Errorf("getConfirmedBatchId(%s): %w", chainID, err)
+	}
+
+	return common.ParseUint64orHex(&response)
+}
+
+// GetLastConfirmedTxNonce returns how many bridging requests to the destination chain the
+// validators have confirmed on Blade since the start, batched or not (Claims.lastConfirmedTxNonce).
+func (a *ApexSystem) GetLastConfirmedTxNonce(chainID ChainID) (uint64, error) {
+	input, err := lastConfirmedTxNonceMethod.Encode([]any{ChainIDToInt(chainID)})
+	if err != nil {
+		return 0, err
+	}
+
+	response, err := a.callBridgeContract(contracts.Claims, input)
+	if err != nil {
+		return 0, fmt.Errorf("lastConfirmedTxNonce(%s): %w", chainID, err)
 	}
 
 	return common.ParseUint64orHex(&response)
