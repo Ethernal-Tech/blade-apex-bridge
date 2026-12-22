@@ -325,6 +325,10 @@ func Test_SkylineBitcoin_PrimeRoundTrip(t *testing.T) {
 //
 // It runs with the production 6 confirmations.
 func Test_SkylineBitcoin_ValidScenarios(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
 	const (
 		satsPerPrimeUnit = int64(100) // one unit of wBTC on Prime
 		minAmountSats    = satsPerPrimeUnit
@@ -596,6 +600,10 @@ func Test_SkylineBitcoin_HotWalletIncrement(t *testing.T) {
 // address bridging amount of every payout request, less the network fees and anchors of the
 // batches.
 func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
