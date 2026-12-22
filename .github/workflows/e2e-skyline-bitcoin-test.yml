@@ -135,5 +135,14 @@ jobs:
           name: e2e-skyline-bitcoin-logs
           path: e2e-logs-*/
           retention-days: 30
-      # e2e-bridge-data-tmp-* is not archived: it holds the bitcoind RPC credentials
+      # the validator, relayer and indexer logs and dbs; the configs hold the bitcoind RPC credentials
       # (see e2e-polybft/btcfw/README.md)
+      - name: Archive e2e skyline bitcoin data
+        if: always()
+        uses: actions/upload-artifact@v4.3.0
+        with:
+          name: e2e-skyline-bitcoin-data
+          path: |
+            e2e-bridge-data-tmp-*/
+            !e2e-bridge-data-tmp-*/**/bridging-configs/**
+          retention-days: 3
