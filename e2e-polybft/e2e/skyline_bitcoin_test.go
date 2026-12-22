@@ -440,6 +440,26 @@ func setupBitcoinSkyline(
 	return apex, btc
 }
 
+// waitForBridgingAPI waits until the API of the validator components answers, which is some time
+// after the setup returns. It never does when the validator components refuse their config, so a
+// test that checks it first fails early and not on the timeout of its first transfer.
+func waitForBridgingAPI(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, apiKey string) {
+	t.Helper()
+
+	apiURL, err := apex.GetBridgingAPI()
+	require.NoError(t, err)
+
+	// no request has this txid, so a running API answers 404
+	requestURL := fmt.Sprintf("%s/api/BridgingRequestState/Get?chainId=%s&txHash=%s",
+		apiURL, cardanofw.ChainIDBitcoin, chainhash.Hash{1})
+
+	require.Eventually(t, func() bool {
+		_, err := cardanofw.GetBridgingRequestState(ctx, requestURL, apiKey)
+
+		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("code is %d", http.StatusNotFound))
+	}, 3*time.Minute, time.Second, "the API does not answer, see validator-components.log")
+}
+
 // bitcoinBalanceSats returns the confirmed BTC of the address in satoshis.
 func bitcoinBalanceSats(t *testing.T, ctx context.Context, btc *cardanofw.TestBitcoinChain, addr string) int64 {
 	t.Helper()
@@ -870,7 +890,13 @@ func Test_SkylineBitcoin_AllDirections(t *testing.T) {
 		t, ctx,
 		cardanofw.WithAPIKey("test_api_key"),
 		cardanofw.WithPrimeConfig(cardanofw.NewPrimeChainConfig()),
-		cardanofw.WithVectorConfig(cardanofw.NewVectorChainConfig(map[uint16]string{})),
+		// the tokens the Solana directions put on Vector: without a name for each of them the
+		// validator components refuse the directions config
+		cardanofw.WithVectorConfig(cardanofw.NewVectorChainConfig(map[uint16]string{
+			cardanofw.ASOLTokenID:  cardanofw.ASOLTokenName,
+			cardanofw.USDTTokenID:  cardanofw.USDTTokenName,
+			cardanofw.SAP3XTokenID: cardanofw.SAP3XTokenName,
+		})),
 		cardanofw.WithCardanoConfig(cardanofw.NewCardanoChainConfig(true)),
 		cardanofw.WithNexusConfig(cardanofw.NewNexusChainConfig(true)),
 		cardanofw.WithSolanaConfig(solanaConfig),
@@ -884,6 +910,8 @@ func Test_SkylineBitcoin_AllDirections(t *testing.T) {
 	}()
 
 	amount := cardanofw.SatToWei(big.NewInt(amountSats))
+
+	waitForBridgingAPI(t, ctx, apex, "test_api_key")
 
 	// the group returns only when all of its parallel round trips are done
 	t.Run("round trips", func(t *testing.T) {
@@ -1140,12 +1168,7 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 		}
 	}
 
-	// the API starts listening some time after the setup returns
-	require.Eventually(t, func() bool {
-		err := requestState(chainhash.Hash{1})
-
-		return err != nil && strings.Contains(err.Error(), notFound)
-	}, 3*time.Minute, time.Second, "the API does not answer")
+	waitForBridgingAPI(t, ctx, apex, apiKey)
 
 	// no block may confirm the first deposit before it is replaced
 	node.StopMiner()
