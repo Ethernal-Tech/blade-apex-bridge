@@ -6,12 +6,18 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/btcfw"
 	"github.com/0xPolygon/polygon-edge/e2e-polybft/cardanofw"
 	btcsendtx "github.com/Ethernal-Tech/bitcoin-infrastructure/sendtx"
+	"github.com/Ethernal-Tech/bitcoin-infrastructure/txbuilder"
+	cardanosendtx "github.com/Ethernal-Tech/cardano-infrastructure/sendtx"
+	cardanowallet "github.com/Ethernal-Tech/cardano-infrastructure/wallet"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -367,4 +373,352 @@ func Test_SkylineBitcoin_Refund(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, expected, paid, "every refund is paid exactly once")
+}
+
+// Test_SkylineBitcoin_RefundTryLimit makes every refund batch fail. The node never mines a transaction
+// with a batch tag, so the relayer cancels each batch after some blocks and the confirmed cancel fails
+// it. The refund is tried again until its try count is over the limit, and then no more: the bridge
+// must not spend network fees on it forever. The payment stays at the bridging address.
+func Test_SkylineBitcoin_RefundTryLimit(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	const (
+		maxRefundTryCount = 1
+		attempts          = maxRefundTryCount + 1 // the first one is not a retry
+		paidSats          = uint64(100_000)
+		blockInterval     = 2 * time.Second
+		quietBlocks       = 60 // a retry would come well before
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
+	bitcoinConfig.ConfirmationBlockCount = 2
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithBitcoinConfig(bitcoinConfig),
+		cardanofw.WithBitcoinInValidatorComponents(true),
+		cardanofw.WithUserCnt(1),
+		cardanofw.WithCustomConfigHandlers(func(_ *cardanofw.ApexSystem, mp map[string]interface{}) {
+			cardanofw.GetMapFromInterfaceKey(mp, "tryCountLimits")["maxRefundTryCount"] = maxRefundTryCount
+		}, nil, nil, nil),
+	)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	btc, err := apex.GetBitcoinChain()
+	require.NoError(t, err)
+
+	waitForBridgingAPI(t, ctx, apex, "test_api_key")
+
+	user, node := apex.Users[0], btc.Node()
+
+	node.StopMiner() // this test mines the blocks
+
+	payment, err := btc.SendRawPayment(ctx, user.BitcoinWallet.PrivateKeyHex(),
+		[]btcsendtx.SendReceiver{{Addr: btc.BridgingAddress(), Amount: paidSats}})
+	require.NoError(t, err)
+
+	var change int64
+
+	for _, out := range payment.TxOut {
+		if bytes.Equal(out.PkScript, user.BitcoinWallet.PkScript()) {
+			change += out.Value
+		}
+	}
+
+	var batches []uint64
+
+	held := map[string]bool{}
+
+	// mineBlock keeps the batches in the mempool out of the block, and the children the relayer adds to
+	// boost them. The miner sees no fee for them, so it leaves them out
+	mineBlock := func() {
+		t.Helper()
+
+		var mempool []string
+
+		require.NoError(t, node.Call(ctx, "getrawmempool", &mempool))
+
+		for _, txid := range mempool {
+			if held[txid] {
+				continue
+			}
+
+			hash, err := chainhash.NewHashFromStr(txid)
+			require.NoError(t, err)
+
+			tx, err := node.Provider().GetTx(ctx, *hash)
+			require.NoError(t, err)
+
+			hold := false
+
+			for _, in := range tx.TxIn {
+				hold = hold || held[in.PreviousOutPoint.Hash.String()]
+			}
+
+			for _, out := range tx.TxOut {
+				if id, ok := txbuilder.ParseBatchTag(out.PkScript); ok {
+					hold = true
+
+					batches = append(batches, id)
+					fmt.Printf("refund batch %d is kept out of the blocks: %s\n", id, txid)
+				}
+			}
+
+			if hold {
+				entry, err := node.Provider().GetMempoolEntry(ctx, *hash)
+				require.NoError(t, err)
+				require.NoError(t, node.Call(ctx, "prioritisetransaction", nil, txid, 0, -entry.BaseFee))
+
+				held[txid] = true
+			}
+		}
+
+		_, err := node.Mine(ctx, 1)
+		require.NoError(t, err)
+		time.Sleep(blockInterval)
+	}
+
+	cancelled := func() (ids []uint64) {
+		t.Helper()
+
+		spends, err := btc.BridgeSpends(ctx)
+		require.NoError(t, err)
+
+		for _, spend := range spends {
+			require.Empty(t, spend.BatchTags, "%s is a batch and must not be mined", spend.TxID)
+			require.Empty(t, spend.PayoutSats, "%s pays a receiver", spend.TxID)
+
+			ids = append(ids, spend.CancelTags...)
+		}
+
+		return ids
+	}
+
+	for start := time.Now().UTC(); len(cancelled()) < attempts; {
+		require.Less(t, time.Since(start), 15*time.Minute, "the refund was not tried %d times", attempts)
+		mineBlock()
+	}
+
+	for range quietBlocks {
+		mineBlock()
+	}
+
+	require.Len(t, cancelled(), attempts, "the refund was tried again after its limit")
+	require.Len(t, batches, attempts)
+
+	lastBatch, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
+	require.NoError(t, err)
+	require.EqualValues(t, attempts, lastBatch)
+	require.Equal(t, change, bitcoinBalanceSats(t, ctx, btc, user.BitcoinAddress), "the user was refunded")
+}
+
+// Test_SkylineBitcoin_InvalidPayouts sends requests to Bitcoin that Bitcoin cannot pay: another token
+// than wrapped BTC, and an amount that is not a whole number of satoshis (wrapped BTC has 18 decimals on
+// Nexus and 9 on Solana). The
+// client refuses both, so the requests go to the chains directly. The oracle must refuse them too and
+// refund them on the source chain: the fraction of a satoshi is not dropped or rounded.
+func Test_SkylineBitcoin_InvalidPayouts(t *testing.T) {
+	if cardanofw.ShouldSkipE2RRedundantTests() {
+		t.Skip()
+	}
+
+	const (
+		numRetries   = 60
+		waitTime     = 10 * time.Second
+		notWholeSats = "wei amount is not a whole number of satoshis"
+	)
+
+	ctx, cncl := context.WithCancel(context.Background())
+	defer cncl()
+
+	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
+	bitcoinConfig.ConfirmationBlockCount = 2
+
+	solanaConfig := cardanofw.NewSolanaChainConfig(true)
+	solanaConfig.FundAmount = cardanofw.SolanaToWei(big.NewInt(10_000)) // the local faucet holds 1,000,000
+
+	apex := cardanofw.SetupAndRunSkylineBridge(
+		t, ctx,
+		cardanofw.WithAPIKey("test_api_key"),
+		cardanofw.WithBitcoinConfig(bitcoinConfig),
+		// the tokens Nexus and Solana put on Vector: without a name for each of them the validator
+		// components refuse the config
+		cardanofw.WithVectorConfig(cardanofw.NewVectorChainConfig(map[uint16]string{
+			cardanofw.ASOLTokenID:  cardanofw.ASOLTokenName,
+			cardanofw.USDTTokenID:  cardanofw.USDTTokenName,
+			cardanofw.SAP3XTokenID: cardanofw.SAP3XTokenName,
+		})),
+		cardanofw.WithNexusConfig(cardanofw.NewNexusChainConfig(true)),
+		cardanofw.WithSolanaConfig(solanaConfig),
+		cardanofw.WithBitcoinInValidatorComponents(true),
+		cardanofw.WithUserCnt(1),
+	)
+
+	defer func() {
+		require.True(t, apex.ApexBridgeProcessesRunning())
+	}()
+
+	btc, err := apex.GetBitcoinChain()
+	require.NoError(t, err)
+
+	waitForBridgingAPI(t, ctx, apex, "test_api_key")
+
+	user := apex.Users[0]
+
+	receiver, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
+	require.NoError(t, err)
+
+	// a request can be refused for other reasons too, so a line of the log must have all the parts: the
+	// reason and what tells the request
+	requireRefusedBecause := func(t *testing.T, parts ...string) {
+		t.Helper()
+
+		content, err := os.ReadFile(apex.GetValidator(t, 0).GetValidatorComponentsLog())
+		require.NoError(t, err)
+
+		for line := range strings.SplitSeq(string(content), "\n") {
+			found := true
+			for _, part := range parts {
+				found = found && strings.Contains(line, part)
+			}
+
+			if found {
+				return
+			}
+		}
+
+		require.Fail(t, "the request was not refused for the expected reason", "%q", parts)
+	}
+
+	t.Run("another token than wrapped BTC from Prime", func(t *testing.T) {
+		before, err := apex.GetBalanceWithTokenName(ctx, user, cardanofw.ChainIDPrime, cardanowallet.AdaTokenName)
+		require.NoError(t, err)
+
+		bridgingAddr, err := apex.GetChainMust(t, cardanofw.ChainIDPrime).GetAddressToBridgeTo(ctx, false)
+		require.NoError(t, err)
+
+		fee := apex.GetMinBridgingFee(cardanofw.ChainIDPrime, false)
+		operationFee := apex.GetMinOperationFee(cardanofw.ChainIDPrime)
+		amount := new(big.Int).Mul(new(big.Int).Add(fee, operationFee), big.NewInt(10))
+
+		metadata, err := cardanosendtx.BridgingRequestMetadata{
+			BridgingTxType:     "bridge",
+			DestinationChainID: cardanofw.ChainIDBitcoin,
+			SenderAddr:         cardanosendtx.AddrToMetaDataAddr(user.GetAddress(cardanofw.ChainIDPrime)),
+			Transactions: []cardanosendtx.BridgingRequestMetadataTransaction{{
+				Address: cardanosendtx.AddrToMetaDataAddr(receiver),
+				Amount:  cardanofw.WeiToDfm(amount).Uint64(),
+				TokenID: cardanofw.AP3XTokenID,
+			}},
+			BridgingFee:  cardanofw.WeiToDfm(fee).Uint64(),
+			OperationFee: cardanofw.WeiToDfm(operationFee).Uint64(),
+		}.Marshal()
+		require.NoError(t, err)
+
+		// the operation fee goes to the treasury, in an output of its own
+		txHash, err := apex.SubmitTx(ctx, cardanofw.ChainIDPrime, user, bridgingAddr,
+			new(big.Int).Add(amount, fee), nil, metadata, operationFee)
+		require.NoError(t, err)
+		fmt.Printf("AP3X to Bitcoin sent. hash: %s\n", txHash)
+
+		// the refund keeps fees only, much less than the amount
+		most := before[cardanowallet.AdaTokenName]
+		least := new(big.Int).Sub(most, new(big.Int).Div(amount, big.NewInt(2)))
+
+		require.NoError(t, apex.WaitForAmountInRange(ctx, user, cardanofw.ChainIDPrime,
+			least, new(big.Int).Sub(most, big.NewInt(1)), numRetries, waitTime, cardanowallet.AdaTokenName))
+		requireRefusedBecause(t, fmt.Sprintf("no bridging path from source chain %s to destination chain %s with token ID %d",
+			cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, cardanofw.AP3XTokenID))
+	})
+
+	funded := cardanofw.SatToWei(big.NewInt(1_000_000))
+
+	// fundWithWrappedBTC bridges BTC of the user to the chain and returns the name of its token there
+	fundWithWrappedBTC := func(t *testing.T, chainID cardanofw.ChainID) string {
+		t.Helper()
+
+		tokens, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, chainID, cardanofw.BTCTokenID)
+		require.NoError(t, err)
+
+		_, err = apex.SubmitBridgingRequest(cardanofw.SubmitBridgingRequestData{
+			Context: ctx, SourceChain: cardanofw.ChainIDBitcoin, DestinationChain: chainID,
+			Sender: user, WeiAmount: funded, SrcTokenID: cardanofw.BTCTokenID,
+			Receivers: []*cardanofw.TestApexUser{user}, TokensInfo: tokens,
+		})
+		require.NoError(t, err)
+		require.NoError(t, apex.WaitForExactAmount(ctx, user, chainID, funded, numRetries, waitTime, tokens.DstTokenName))
+
+		return tokens.DstTokenName
+	}
+
+	t.Run("a fraction of a satoshi from Nexus", func(t *testing.T) {
+		nexus, ok := apex.GetChainMust(t, cardanofw.ChainIDNexus).(*cardanofw.TestEVMChain)
+		require.True(t, ok)
+
+		wBTC := fundWithWrappedBTC(t, cardanofw.ChainIDNexus)
+
+		privateKey, err := user.GetPrivateKey(cardanofw.ChainIDNexus)
+		require.NoError(t, err)
+
+		amount := new(big.Int).Add(cardanofw.SatToWei(big.NewInt(500_000)), big.NewInt(1))
+
+		txHash, err := nexus.DirectBridgingRequest(
+			cardanofw.ChainIDToInt(cardanofw.ChainIDBitcoin), privateKey,
+			map[string]cardanofw.ReceiverAmount{receiver: {TokenID: cardanofw.WBTCTokenID, Amount: amount}},
+			cardanofw.WeiToChainNativeTokenAmount(
+				cardanofw.ChainIDNexus, apex.GetMinBridgingFee(cardanofw.ChainIDNexus, true)),
+			apex.GetMinOperationFee(cardanofw.ChainIDNexus), wBTC)
+		require.NoError(t, err)
+		fmt.Printf("500000 sat and 1 wei to Bitcoin sent. hash: %s\n", txHash)
+
+		// the request takes the tokens at once, the refund brings all of them back
+		balance, err := apex.GetBalanceWithTokenName(ctx, user, cardanofw.ChainIDNexus, wBTC)
+		require.NoError(t, err)
+		require.Equal(t, new(big.Int).Sub(funded, amount), balance[wBTC])
+
+		require.NoError(t, apex.WaitForExactAmount(
+			ctx, user, cardanofw.ChainIDNexus, funded, numRetries, waitTime, wBTC))
+		requireRefusedBecause(t, notWholeSats, amount.String())
+	})
+
+	t.Run("a fraction of a satoshi from Solana", func(t *testing.T) {
+		wBTC := fundWithWrappedBTC(t, cardanofw.ChainIDSolana)
+
+		// 0.1 sat, the smallest unit of the token on Solana, is 10^9 wei
+		amount := new(big.Int).Add(cardanofw.SatToWei(big.NewInt(500_000)), big.NewInt(1_000_000_000))
+
+		// it does not go through the client, which would refuse the amount
+		txHash, err := apex.GetChainMust(t, cardanofw.ChainIDSolana).BridgingRequest(cardanofw.BridgingRequestParams{
+			Ctx: ctx, DestChainID: cardanofw.ChainIDBitcoin,
+			PrivateKey:   user.SolanaWallet.PrivateKey.String(),
+			Receivers:    map[string]cardanofw.ReceiverAmount{receiver: {TokenID: cardanofw.WBTCTokenID, Amount: amount}},
+			FeeAmount:    solanaConfig.MinBridgingFee,
+			OperationFee: solanaConfig.MinOperationFee,
+		})
+		require.NoError(t, err)
+		fmt.Printf("500000.1 sat to Bitcoin sent. hash: %s\n", txHash)
+
+		balance, err := apex.GetBalanceWithTokenName(ctx, user, cardanofw.ChainIDSolana, wBTC)
+		require.NoError(t, err)
+		require.Equal(t, new(big.Int).Sub(funded, amount), balance[wBTC])
+
+		require.NoError(t, apex.WaitForExactAmount(
+			ctx, user, cardanofw.ChainIDSolana, funded, numRetries, waitTime, wBTC))
+		requireRefusedBecause(t, notWholeSats, "5000001") // in units of 0.1 sat
+	})
+
+	require.Zero(t, bitcoinBalanceSats(t, ctx, btc, receiver))
+
+	spends, err := btc.BridgeSpends(ctx)
+	require.NoError(t, err)
+	require.Empty(t, spends, "Bitcoin paid a request that must be refused")
 }

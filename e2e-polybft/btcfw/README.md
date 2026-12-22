@@ -41,7 +41,7 @@ E2E_TESTS=true E2E_LOGS=true \
 
 `make test-e2e-skyline-bitcoin` runs every `SkylineBitcoin_` test.
 
-`AllDirections` also starts Solana, so it needs the Solana CLI (`solana-test-validator`) like the
+`AllDirections` and `InvalidPayouts` also start Solana, so they need the Solana CLI (`solana-test-validator`) like the
 `SkylineSolana_` tests.
 
 ## Run them in CI
@@ -50,7 +50,9 @@ The `ApexBridge CI` workflow (`apex-ci.yml`) runs them through `e2e-skyline-bitc
 
 - on every PR into `feat/btc-integration` or `feat/skyline`, without the long tests
   (`SKIP_E2E_REDUNDANT_TESTS=true` skips `ValidScenarios`, `LiquidityInvariant`,
-  `ForceFullBatch`, `AllDirections` and `Consolidation`);
+  `ForceFullBatch`, `AllDirections`, `Consolidation`, `InvalidScenarios`, `RefundTryLimit`,
+  `InvalidPayouts`, `RelayerDown`, `ValidatorDown`, `Reorg`, `NoTimeBasedFailure` and
+  `SecurityTesting`);
 - on a push to `feat/skyline` and in the Skyline nightly, with the long tests;
 - by hand, with `e2e_skyline_bitcoin_test` on. Untick `e2e_apex_skip_redundant_tests` for the long
   tests, and set `apex_bridge_ref` to an `apex-bridge` branch that has Bitcoin.

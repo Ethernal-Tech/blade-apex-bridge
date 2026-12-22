@@ -869,9 +869,12 @@ func Test_SkylineBitcoin_ForceFullBatch(t *testing.T) {
 
 // printPrimeRequests prints for each request from Prime what the bridge knows of it and whether its
 // transaction is still on Prime. It tells a request the bridge has missed from one that a fork of the
-// local Prime chain has dropped after it was sent.
+// local Prime chain has dropped after it was sent. A service that does not answer must not hang the
+// failed test, so each lookup has a time limit.
 func printPrimeRequests(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, txHashes []string) {
 	t.Helper()
+
+	const lookupTimeout = 10 * time.Second
 
 	apiURL, err := apex.GetBridgingAPI()
 	require.NoError(t, err)
@@ -879,26 +882,37 @@ func printPrimeRequests(t *testing.T, ctx context.Context, apex *cardanofw.ApexS
 	provider := cardanowallet.NewTxProviderOgmios(apex.PrimeInfo.OgmiosURL)
 	defer provider.Dispose()
 
-	for i, txHash := range txHashes {
-		var status string
+	bridgeStatus := func(txHash string) string {
+		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+		defer cancel()
 
-		state, err := cardanofw.GetBridgingRequestState(ctx, fmt.Sprintf("%s/api/BridgingRequestState/Get?chainId=%s&txHash=%s",
-			apiURL, cardanofw.ChainIDPrime, txHash), "test_api_key")
+		state, err := cardanofw.GetBridgingRequestState(lookupCtx,
+			fmt.Sprintf("%s/api/BridgingRequestState/Get?chainId=%s&txHash=%s",
+				apiURL, cardanofw.ChainIDPrime, txHash), "test_api_key")
 		if err != nil {
-			status = err.Error()
-		} else {
-			status = state.Status
+			return err.Error()
 		}
 
-		onPrime := false
+		return state.Status
+	}
+
+	isOnPrime := func(txHash string) (onPrime bool, err error) {
+		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+		defer cancel()
 
 		for _, addr := range apex.PrimeInfo.MultisigAddr {
-			if onPrime, err = cardanowallet.IsTxInUtxos(ctx, provider, addr, txHash); onPrime {
-				break
+			if onPrime, err = cardanowallet.IsTxInUtxos(lookupCtx, provider, addr, txHash); onPrime {
+				return true, nil
 			}
 		}
 
-		fmt.Printf("request %d %s: bridge state %q, on Prime %t (err %v)\n", i, txHash, status, onPrime, err)
+		return false, err
+	}
+
+	for i, txHash := range txHashes {
+		onPrime, err := isOnPrime(txHash)
+
+		fmt.Printf("request %d %s: bridge state %q, on Prime %t (err %v)\n", i, txHash, bridgeStatus(txHash), onPrime, err)
 	}
 }
 
