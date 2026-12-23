@@ -91,6 +91,27 @@ func TestNodeFundDepositMine(t *testing.T) {
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, size, 2)
 
+	// MineOnly leaves out what it was not given
+	mempool, err := node.Mempool(ctx)
+	require.NoError(t, err)
+	require.Subset(t, mempool, txids)
+
+	left := mempool[len(mempool)-1] // the last one is nobody's parent
+
+	_, err = node.MineOnly(ctx, mempool[:len(mempool)-1])
+	require.NoError(t, err)
+
+	mempool, err = node.Mempool(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{left}, mempool)
+
+	_, err = node.MineOnly(ctx, nil)
+	require.NoError(t, err)
+
+	mempool, err = node.Mempool(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{left}, mempool)
+
 	require.NoError(t, node.Stop())
 	require.NoError(t, node.Stop()) // idempotent
 }
