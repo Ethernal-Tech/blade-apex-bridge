@@ -454,6 +454,8 @@ type OracleStateResponse struct {
 
 type HasTxFailedResponse struct {
 	Failed bool `json:"failed"`
+	// ReplacedBy is the txid of the confirmed deposit that replaced this one (Bitcoin only)
+	ReplacedBy string `json:"replacedBy"`
 }
 
 func GetAddress(networkType wallet.CardanoNetworkType, cardanoWallet *wallet.Wallet) (*wallet.CardanoAddress, error) {
