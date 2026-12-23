@@ -58,7 +58,7 @@ func Test_SkylineBitcoin_NoTimeBasedFailure(t *testing.T) {
 		return txids
 	}
 
-	stuck := []string{waitForStuckBatch(t, ctx, btc)}
+	stuck := []string{waitForStuckBatch(t, ctx, btc, btcfw.DefaultMineInterval)}
 
 	batchID, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
 	require.NoError(t, err)
