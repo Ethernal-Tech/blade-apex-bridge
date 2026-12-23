@@ -41,6 +41,10 @@ E2E_TESTS=true E2E_LOGS=true \
 
 `make test-e2e-skyline-bitcoin` runs every `SkylineBitcoin_` test.
 
+`StuckBatch` runs its scenarios one after another on one system, because the start of a system takes more than
+three minutes. One of them runs alone with `-run 'SkylineBitcoin_StuckBatch/Pinning'`. After a scenario fails
+the others do not run.
+
 `AllDirections` and `InvalidPayouts` also start Solana, so they need the Solana CLI (`solana-test-validator`) like the
 `SkylineSolana_` tests.
 
@@ -52,8 +56,8 @@ The `ApexBridge CI` workflow (`apex-ci.yml`) runs them through `e2e-skyline-bitc
   (`SKIP_E2E_REDUNDANT_TESTS=true` skips `ValidScenarios`, `LiquidityInvariant`,
   `ForceFullBatch`, `AllDirections`, `Consolidation`, `InvalidScenarios`, `RefundTryLimit`,
   `InvalidPayouts`, `RelayerDown`, `ValidatorDown`, `Reorg`, `NoTimeBasedFailure`,
-  `SecurityTesting`, `FeeSpike`, `Pinning`, `BoostConfirms`, `BoostThenCancel`, `PreSignedCancel`,
-  `StuckBatchRebroadcast`, `RelayerRestart` and `FeePoolDepleted`);
+  `SecurityTesting`, `FeePoolDepleted` and every scenario of `StuckBatch` but
+  `CancelReplacesBoostedBatch`);
 - on a push to `feat/skyline` and in the Skyline nightly, with the long tests;
 - by hand, with `e2e_skyline_bitcoin_test` on. Untick `e2e_apex_skip_redundant_tests` for the long
   tests, and set `apex_bridge_ref` to an `apex-bridge` branch that has Bitcoin.
