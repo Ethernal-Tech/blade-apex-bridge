@@ -1,9 +1,12 @@
 package btcfw
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 const (
@@ -67,4 +70,20 @@ func (n *Node) MempoolSize(ctx context.Context) (int, error) {
 	}
 
 	return info.Size, nil
+}
+
+// Mempool returns the txids in the mempool, parents before their children.
+func (n *Node) Mempool(ctx context.Context) ([]string, error) {
+	var entries map[string]struct {
+		AncestorCount int `json:"ancestorcount"`
+	}
+
+	if err := n.Call(ctx, "getrawmempool", &entries, true); err != nil {
+		return nil, fmt.Errorf("getrawmempool: %w", err)
+	}
+
+	// a child has more ancestors than each of its parents
+	return slices.SortedFunc(maps.Keys(entries), func(a, b string) int {
+		return cmp.Or(cmp.Compare(entries[a].AncestorCount, entries[b].AncestorCount), cmp.Compare(a, b))
+	}), nil
 }

@@ -74,6 +74,11 @@ func (cv *TestApexValidator) GetValidatorComponentsConfig() string {
 	return filepath.Join(cv.GetBridgingConfigsDir(), ValidatorComponentsConfigFileName)
 }
 
+// GetValidatorComponentsLog returns the path of the log file of the validator components.
+func (cv *TestApexValidator) GetValidatorComponentsLog() string {
+	return filepath.Join(cv.dataDirPath, BridgingLogsDir, "validator-components.log")
+}
+
 func (cv *TestApexValidator) GetRelayerConfig() string {
 	return filepath.Join(cv.GetBridgingConfigsDir(), RelayerConfigFileName)
 }
@@ -181,6 +186,19 @@ func (cv *TestApexValidator) BitcoinWalletCreate(chain ChainID) (btcfw.Validator
 	}
 
 	return btcfw.ValidatorKeys{Payment: payment, Fee: fee}, nil
+}
+
+// ReplaceBitcoinWallet gives the validator new Bitcoin keys and does not register them on Blade, so
+// that everything it signs for the chain from its next start on is garbage to the others. The CLI
+// wants the payment key that is replaced as a confirmation.
+func (cv *TestApexValidator) ReplaceBitcoinWallet(chain ChainID, replaced btcfw.ValidatorKeys) error {
+	return RunCommand(ResolveApexBridgeBinary(), []string{
+		walletCreateCommand,
+		chainFlag, chain,
+		validatorDataDirFlag, cv.server.DataDir(),
+		typeFlag, "batcher-bitcoin",
+		"--force", "--confirm-rotate", hex.EncodeToString(replaced.Payment[:]),
+	}, os.Stdout)
 }
 
 func (cv *TestApexValidator) RelayerWalletCreate(chain ChainID) (string, error) {
