@@ -56,10 +56,19 @@ func requestBitcoinPayout(
 ) bitcoinPayout {
 	t.Helper()
 
-	tokens, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, cardanofw.WBTCTokenID)
+	addr, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
 	require.NoError(t, err)
 
-	addr, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
+	return requestBitcoinPayoutTo(t, ctx, apex, user, addr, sats)
+}
+
+// requestBitcoinPayoutTo is requestBitcoinPayout to the given address.
+func requestBitcoinPayoutTo(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, user *cardanofw.TestApexUser, addr string, sats int64,
+) bitcoinPayout {
+	t.Helper()
+
+	tokens, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDPrime, cardanofw.ChainIDBitcoin, cardanofw.WBTCTokenID)
 	require.NoError(t, err)
 
 	payout := bitcoinPayout{
@@ -80,23 +89,27 @@ func requestBitcoinPayout(
 // The batch stays in the mempool. The blocks are needed: the batchers build nothing while the height of
 // the chain is near a multiple of their rounding threshold, so on a chain that stands still at such a
 // height there would never be a batch. The background miner must be stopped.
-func waitForStuckBatch(t *testing.T, ctx context.Context, btc *cardanofw.TestBitcoinChain) string {
+func waitForStuckBatch(
+	t *testing.T, ctx context.Context, btc *cardanofw.TestBitcoinChain, blockInterval time.Duration,
+) string {
 	t.Helper()
 
 	node := btc.Node()
 
-	for start := time.Now().UTC(); time.Since(start) < 10*time.Minute; time.Sleep(btcfw.DefaultMineInterval) {
-		mempool, err := node.Mempool(ctx)
+	for start := time.Now().UTC(); time.Since(start) < 15*time.Minute; {
+		_, err := node.MineOnly(ctx, nil)
 		require.NoError(t, err)
 
-		if len(mempool) > 0 {
-			require.Len(t, mempool, 1, "only the batch may be in the mempool")
+		for mined := time.Now().UTC(); time.Since(mined) < blockInterval; time.Sleep(500 * time.Millisecond) {
+			mempool, err := node.Mempool(ctx)
+			require.NoError(t, err)
 
-			return mempool[0]
+			if len(mempool) > 0 {
+				require.Len(t, mempool, 1, "only the batch may be in the mempool")
+
+				return mempool[0]
+			}
 		}
-
-		_, err = node.MineOnly(ctx, nil)
-		require.NoError(t, err)
 	}
 
 	require.FailNow(t, "the relayer has not submitted a batch")
