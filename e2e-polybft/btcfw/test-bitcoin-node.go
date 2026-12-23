@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -373,10 +375,24 @@ func (n *Node) Stop() error {
 	n.stopOnce.Do(func() {
 		n.StopMiner()
 
-		n.stopErr = n.node.Stop()
+		if n.stopErr = n.node.Stop(); n.stopErr != nil {
+			fmt.Printf("bitcoind has not stopped: %v, the end of its log:\n%s\n", n.stopErr, n.logTail())
+		}
 	})
 
 	return n.stopErr
+}
+
+// logTail returns the last part of the log of bitcoind, which goes away with the data directory.
+func (n *Node) logTail() string {
+	const tailSize = 4_000
+
+	content, err := os.ReadFile(filepath.Join(n.DataDir(), "regtest", "debug.log"))
+	if err != nil {
+		return err.Error()
+	}
+
+	return string(content[max(0, len(content)-tailSize):])
 }
 
 func (n *Node) mineUntilConfirmed(ctx context.Context, txid string) error {
