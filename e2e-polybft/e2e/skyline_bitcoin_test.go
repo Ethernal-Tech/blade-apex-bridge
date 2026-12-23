@@ -1252,7 +1252,15 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	lost := deposit(loser, replacedSats, cardanofw.BitcoinDepositOptions{})
 	requireState(lost, btcprovider.TxStateMempool)
 
-	// the API follows a deposit from the first question about it
+	// the API follows a deposit from the first question about it, once the indexer has a confirmed block
+	for _, txid := range []chainhash.Hash{replaced, lost} {
+		require.Eventually(t, func() bool {
+			_, err := hasFailed(txid)
+
+			return err == nil
+		}, time.Minute, time.Second, "the API does not follow deposit %s", txid)
+	}
+
 	requireAnswer(replaced, cardanofw.HasTxFailedResponse{})
 	requireAnswer(lost, cardanofw.HasTxFailedResponse{})
 
@@ -1278,9 +1286,24 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 
 	fmt.Printf("The coin of deposit %s is spent by %s\n", lost, payment.TxHash())
 
-	// the conflicts are not confirmed
 	requireAnswer(replaced, cardanofw.HasTxFailedResponse{})
 	requireAnswer(lost, cardanofw.HasTxFailedResponse{})
+
+	// one block with both conflicts is not enough for an answer; the API looks for new blocks every 5s
+	_, err = node.Mine(ctx, 1)
+	require.NoError(t, err)
+
+	for _, txid := range []string{replacement.String(), payment.TxHash().String()} {
+		depth, err := node.TxConfirmations(ctx, txid)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, depth)
+	}
+
+	for range 15 {
+		requireAnswer(replaced, cardanofw.HasTxFailedResponse{})
+		requireAnswer(lost, cardanofw.HasTxFailedResponse{})
+		time.Sleep(time.Second)
+	}
 
 	node.StartMiner(btcfw.DefaultMineInterval)
 
@@ -1297,6 +1320,7 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	require.False(t, resp.Failed)
 
 	requireState(replaced, btcprovider.TxStateNotFound)
+
 	// the API looks through the confirmed blocks on its own, a little after the bridge
 	require.Eventually(t, func() bool {
 		resp, err := hasFailed(lost)
