@@ -134,6 +134,13 @@ func requireBitcoinPayouts(
 	spends, err := btc.BridgeSpends(ctx)
 	require.NoError(t, err)
 
+	requirePayouts(t, spends, payouts...)
+}
+
+// requirePayouts is requireBitcoinPayouts for the given transactions of the bridge.
+func requirePayouts(t *testing.T, spends []cardanofw.BitcoinBridgeSpend, payouts ...bitcoinPayout) {
+	t.Helper()
+
 	var paid []int64
 
 	for _, spend := range spends {
