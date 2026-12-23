@@ -294,10 +294,12 @@ func Test_SkylineBitcoin_InvalidScenarios(t *testing.T) {
 	require.ElementsMatch(t, expected, paid, "every refund is paid exactly once and nothing else is")
 }
 
-// Test_SkylineBitcoin_Refund checks where a refund goes. The payment has two inputs of different
+// scenarioRefund checks where a refund goes. The payment has two inputs of different
 // addresses, and the whole refund goes to the address of the first one, for every script class the
 // node wallet can spend from. The second address gets nothing.
-func Test_SkylineBitcoin_Refund(t *testing.T) {
+func scenarioRefund(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
+
 	const (
 		firstSats  = int64(60_000)
 		secondSats = int64(50_000)
@@ -306,14 +308,8 @@ func Test_SkylineBitcoin_Refund(t *testing.T) {
 		waitTime   = 10 * time.Second
 	)
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	node := btc.Node()
 	minFee := cardanofw.WeiToSat(btc.Config().MinBridgingFee).Int64()
@@ -365,8 +361,7 @@ func Test_SkylineBitcoin_Refund(t *testing.T) {
 		fmt.Printf("%s: refunded %d sat to %s\n", r.class, r.sats, r.first.Address)
 	}
 
-	spends, err := btc.BridgeSpends(ctx)
-	require.NoError(t, err)
+	spends := newSpends(t)
 
 	var paid []int64
 	for _, spend := range spends {

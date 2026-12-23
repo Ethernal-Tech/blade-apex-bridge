@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"context"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -16,34 +15,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Test_SkylineBitcoin_NoTimeBasedFailure leaves a submitted batch unconfirmed for much longer than
+// scenarioNoTimeBasedFailure leaves a submitted batch unconfirmed for much longer than
 // any TTL of the other chains. Only a confirmed conflicting transaction can fail a Bitcoin batch, so
 // time alone must change nothing: the request stays in progress, there is no refund on Prime and no
 // new batch. Once blocks come again, the same transaction pays the receiver.
-func Test_SkylineBitcoin_NoTimeBasedFailure(t *testing.T) {
-	if cardanofw.ShouldSkipE2RRedundantTests() {
-		t.Skip()
-	}
+func scenarioNoTimeBasedFailure(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
 
 	const (
 		apiKey     = "test_api_key"
-		fundedSats = int64(5_000_000)
 		payoutSats = int64(1_000_000)
 		stuckFor   = 10 * time.Minute
 	)
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	user, node := apex.Users[0], btc.Node()
-
-	bridgeToPrime(t, ctx, apex, user, fundedSats)
 
 	apiURL, err := apex.GetBridgingAPI()
 	require.NoError(t, err)
@@ -92,21 +80,19 @@ func Test_SkylineBitcoin_NoTimeBasedFailure(t *testing.T) {
 
 	node.StartMiner(btcfw.DefaultMineInterval)
 	waitForBitcoinPayout(t, ctx, apex, payout)
-	requireBitcoinPayouts(t, ctx, btc, payout)
+	requirePayouts(t, newSpends(t), payout)
 
 	confirmations, err := node.TxConfirmations(ctx, stuck[0])
 	require.NoError(t, err)
 	require.Positive(t, confirmations, "another transaction than the stuck one paid the receiver")
 }
 
-// Test_SkylineBitcoin_SecurityTesting attacks the bridge from the outside (a SKY note that pays
+// scenarioSecurityTesting attacks the bridge from the outside (a SKY note that pays
 // somebody else, a forged batch tag, dust on the bridging address, the replay of an old batch) and
 // from the inside (a validator that sends Blade garbage signatures, or those of another one). None of it may
 // move money, and the bridge keeps paying out.
-func Test_SkylineBitcoin_SecurityTesting(t *testing.T) {
-	if cardanofw.ShouldSkipE2RRedundantTests() {
-		t.Skip()
-	}
+func scenarioSecurityTesting(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
 
 	const (
 		apiKey       = "test_api_key"
@@ -117,20 +103,12 @@ func Test_SkylineBitcoin_SecurityTesting(t *testing.T) {
 		invalidSignature = "0x8baa579f"
 	)
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 3)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	node := btc.Node()
 	user, forger, tagger := apex.Users[0], apex.Users[1], apex.Users[2]
 	minFee := cardanofw.WeiToSat(btc.Config().MinBridgingFee).Int64()
-
-	bridgeToPrime(t, ctx, apex, user, 10_000_000)
 
 	// a valid SKY note in a transaction that does not pay the bridge
 	other, err := btcfw.NewReceiveAddress(btcfw.ScriptClassP2WPKH, btc.Config().Network)
@@ -170,19 +148,14 @@ func Test_SkylineBitcoin_SecurityTesting(t *testing.T) {
 	fmt.Println("paid out after the forged notes and the dust")
 
 	require.Eventually(t, func() bool {
-		spends, err := btc.BridgeSpends(ctx)
-		if err != nil {
-			return false
-		}
-
 		paid := 0
-		for _, spend := range spends {
+		for _, spend := range newSpends(t) {
 			paid += len(spend.PayoutSats)
 		}
 
 		return paid >= 2
 	}, 5*time.Minute, 5*time.Second, "the payment with the batch tag was not refunded")
-	requireBitcoinPayouts(t, ctx, btc, first, refund)
+	requirePayouts(t, newSpends(t), first, refund)
 
 	// the replay of every settled batch
 	spends, err := btc.BridgeSpends(ctx)
@@ -268,7 +241,7 @@ func Test_SkylineBitcoin_SecurityTesting(t *testing.T) {
 	require.NoError(t, fourth.Start(ctx, false))
 
 	time.Sleep(30 * time.Second)
-	requireBitcoinPayouts(t, ctx, btc, first, refund, second)
+	requirePayouts(t, newSpends(t), first, refund, second)
 
 	// the forged note was never a request
 	apiURL, err := apex.GetBridgingAPI()
