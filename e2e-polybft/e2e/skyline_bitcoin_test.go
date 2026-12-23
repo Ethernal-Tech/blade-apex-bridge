@@ -1143,10 +1143,11 @@ func Test_SkylineBitcoin_Consolidation(t *testing.T) {
 // replaceability with another one that pays a higher fee (full RBF), and checks that:
 //   - the request is tracked and executed under the txid of the replacement;
 //   - only the amount of the replacement is credited;
-//   - the API has no request under the replaced txid and never reports either deposit as failed.
+//   - the API has no request under the replaced txid, never reports either deposit as failed, and
+//     gives the txid of the replacement once that is confirmed.
 //
-// For the replaced txid the API answers 501 (it cannot tell) until AD-1310 gives it a source of
-// conflicting transactions. After that it must answer "not failed", which this test accepts too.
+// A second user spends the coin of its deposit elsewhere: the API reports that deposit as failed once
+// the other payment is confirmed, not before, and nothing is credited (AD-1310).
 func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	const (
 		apiKey          = "test_api_key"
@@ -1158,13 +1159,13 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	ctx, cncl := context.WithCancel(context.Background())
 	defer cncl()
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
+	apex, btc := setupBitcoinSkyline(t, ctx, 2, 2)
 
 	defer func() {
 		require.True(t, apex.ApexBridgeProcessesRunning())
 	}()
 
-	user, node := apex.Users[0], btc.Node()
+	user, loser, node := apex.Users[0], apex.Users[1], btc.Node()
 
 	apiURL, err := apex.GetBridgingAPI()
 	require.NoError(t, err)
@@ -1172,7 +1173,12 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	toPrime, err := apex.GetBridgingTokensInfo(cardanofw.ChainIDBitcoin, cardanofw.ChainIDPrime, cardanofw.BTCTokenID)
 	require.NoError(t, err)
 
-	deposit := func(amountSats int64, opts cardanofw.BitcoinDepositOptions) chainhash.Hash {
+	before, err := apex.GetBalanceWithTokenName(ctx, loser, cardanofw.ChainIDPrime, toPrime.DstTokenName)
+	require.NoError(t, err)
+
+	loserBefore := before[toPrime.DstTokenName]
+
+	deposit := func(user *cardanofw.TestApexUser, amountSats int64, opts cardanofw.BitcoinDepositOptions) chainhash.Hash {
 		t.Helper()
 
 		txidStr, err := btc.SendDeposit(cardanofw.BridgingRequestParams{
@@ -1217,17 +1223,15 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 		return err
 	}
 
-	// the replaced deposit is not a request and not a failure
-	requireReplacedNotFailed := func(txid chainhash.Hash) {
+	// the bridge has no request under the txid, and the API answers so about the deposit
+	requireAnswer := func(txid chainhash.Hash, expected cardanofw.HasTxFailedResponse) {
 		t.Helper()
 
 		require.ErrorContains(t, requestState(txid), notFound)
 
-		if resp, err := hasFailed(txid); err != nil {
-			require.ErrorContains(t, err, fmt.Sprintf("code is %d", http.StatusNotImplemented))
-		} else {
-			require.False(t, resp.Failed, "the replaced deposit %s is reported as failed", txid)
-		}
+		resp, err := hasFailed(txid)
+		require.NoError(t, err)
+		require.Equal(t, expected, *resp, "deposit %s", txid)
 	}
 
 	waitForBridgingAPI(t, ctx, apex, apiKey)
@@ -1235,7 +1239,7 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	// no block may confirm the first deposit before it is replaced
 	node.StopMiner()
 
-	replaced := deposit(replacedSats, cardanofw.BitcoinDepositOptions{NoRBFSignal: true})
+	replaced := deposit(user, replacedSats, cardanofw.BitcoinDepositOptions{NoRBFSignal: true})
 	requireState(replaced, btcprovider.TxStateMempool)
 
 	replacedTx, err := node.Provider().GetTx(ctx, replaced)
@@ -1245,7 +1249,14 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 		require.Equal(t, wire.MaxTxInSequenceNum, in.Sequence, "the first deposit must not signal replaceability")
 	}
 
-	replacement := deposit(replacementSats, cardanofw.BitcoinDepositOptions{FeeRate: replacementRate})
+	lost := deposit(loser, replacedSats, cardanofw.BitcoinDepositOptions{})
+	requireState(lost, btcprovider.TxStateMempool)
+
+	// the API follows a deposit from the first question about it
+	requireAnswer(replaced, cardanofw.HasTxFailedResponse{})
+	requireAnswer(lost, cardanofw.HasTxFailedResponse{})
+
+	replacement := deposit(user, replacementSats, cardanofw.BitcoinDepositOptions{FeeRate: replacementRate})
 	require.NotEqual(t, replaced, replacement)
 
 	replacementTx, err := node.Provider().GetTx(ctx, replacement)
@@ -1258,7 +1269,18 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 
 	fmt.Printf("Deposit %s replaced by %s\n", replaced, replacement)
 
-	requireReplacedNotFailed(replaced)
+	payment, err := btc.SendRawPayment(ctx, loser.BitcoinWallet.PrivateKeyHex(), []btcsendtx.SendReceiver{
+		{Addr: user.GetAddress(cardanofw.ChainIDBitcoin), Amount: uint64(replacedSats)},
+	})
+	require.NoError(t, err)
+	requireState(payment.TxHash(), btcprovider.TxStateMempool)
+	requireState(lost, btcprovider.TxStateNotFound)
+
+	fmt.Printf("The coin of deposit %s is spent by %s\n", lost, payment.TxHash())
+
+	// the conflicts are not confirmed
+	requireAnswer(replaced, cardanofw.HasTxFailedResponse{})
+	requireAnswer(lost, cardanofw.HasTxFailedResponse{})
 
 	node.StartMiner(btcfw.DefaultMineInterval)
 
@@ -1275,5 +1297,17 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 	require.False(t, resp.Failed)
 
 	requireState(replaced, btcprovider.TxStateNotFound)
-	requireReplacedNotFailed(replaced)
+	// the API looks through the confirmed blocks on its own, a little after the bridge
+	require.Eventually(t, func() bool {
+		resp, err := hasFailed(lost)
+
+		return err == nil && resp.Failed
+	}, 2*time.Minute, time.Second, "deposit %s is not reported as failed", lost)
+
+	requireAnswer(replaced, cardanofw.HasTxFailedResponse{ReplacedBy: replacement.String()})
+	requireAnswer(lost, cardanofw.HasTxFailedResponse{Failed: true})
+
+	balance, err := apex.GetBalanceWithTokenName(ctx, loser, cardanofw.ChainIDPrime, toPrime.DstTokenName)
+	require.NoError(t, err)
+	require.Equal(t, loserBefore, balance[toPrime.DstTokenName], "the failed deposit was credited")
 }
