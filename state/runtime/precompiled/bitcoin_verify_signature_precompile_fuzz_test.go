@@ -40,6 +40,14 @@ func bitcoinFuzzSeeds(tb testing.TB) [][]byte {
 		enc(nil, nil, [32]byte{}, true),
 	)
 
+	withRunes := bitcointest.NewRunes(tb, 4, 2)
+	payment, fee = withRunes.Witnesses(tb, 0)
+
+	seeds = append(seeds,
+		enc(withRunes.Record, payment, withRunes.PaymentKey(0), true),
+		enc(withRunes.Record, fee, withRunes.FeeKey(0), true),
+	)
+
 	raw, err := os.ReadFile("fixtures/bitcoin-batch-record-v1-vectors.json")
 	require.NoError(tb, err)
 

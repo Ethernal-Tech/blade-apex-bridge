@@ -108,6 +108,13 @@ func BenchmarkBitcoinVerifySignature(b *testing.B) {
 		})
 	}
 
+	b.Run("n4/runes-150-receivers", func(b *testing.B) {
+		f := bitcointest.NewRunes(b, 4, 150)
+		payment, _ := f.Witnesses(b, 0)
+
+		bench(b, encodeBitcoinVerifySignature(b, f.Record, payment, f.PaymentKey(0), true))
+	})
+
 	for _, n := range []int{4, 20} {
 		for _, c := range []struct {
 			name string

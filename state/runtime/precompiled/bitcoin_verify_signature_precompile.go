@@ -55,10 +55,11 @@ var errBitcoinInputABI = errors.New("invalid bitcoin verify signature input enco
 //     64-byte BIP340 signature over the tagged hash TaggedHash("Skyline/BTC/PoP", data), a proof
 //     of possession of the key. Any other size of data or signature is false, checked before
 //     anything is hashed, so a proof of possession costs the same 30,000 gas whatever is sent.
-//   - isTx == true: data is a batch record v1 and signature a BitcoinKeyWitness (see the
-//     bitcoin-infrastructure wallet package). The witness must carry the key, one valid
-//     BIP341 script-path signature for every input of b and cancel_b that the key's script
-//     controls, and none for any other input.
+//   - isTx == true: data is a batch record and signature a BitcoinKeyWitness (see the
+//     bitcoin-infrastructure wallet package). A record of version 2 has the runes at the inputs;
+//     the batch must send them where its runestone says and nowhere else, or the answer is false.
+//     The witness must carry the key, one valid BIP341 script-path signature for every input of b
+//     and cancel_b that the key's script controls, and none for any other input.
 //
 // The output is the ABI encoding of one bool. Only input that is not an ABI encoding of the
 // four arguments is an error (runtime.ErrInvalidInputData). Everything a validator could submit
