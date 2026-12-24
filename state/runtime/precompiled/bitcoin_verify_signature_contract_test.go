@@ -280,6 +280,33 @@ func Test_BitcoinPrecompile_ValidatorsContract_LargeWitness(t *testing.T) {
 	requireGasUsed(t, gasUsed, 30_000+72*3_500+30_000+2*3_500, 11_465)
 }
 
+// AD-1275: the contract takes the record as bytes, so a batch with runes needs no change of it. The gas it
+// passes is enough for a batch with many rune receivers too.
+func Test_BitcoinPrecompile_ValidatorsContract_Runes(t *testing.T) {
+	for _, receivers := range []int{2, 150} {
+		f := bitcointest.NewRunes(t, 4, receivers)
+		v := newValidatorsContract(t, f)
+
+		for i := range f.Wallets {
+			payment, fee := f.Witnesses(t, i)
+
+			ok, _, err := v.call(caller, methodAreValid, bitcoinChainID, f.Record, payment, fee, validatorAddrs[i])
+			require.NoError(t, err)
+			require.True(t, ok, "%d receivers, validator %d", receivers, i)
+
+			// without the runestone the runes would go to the first output
+			tx := f.Batch.Tx.Copy()
+			tx.TxOut[f.RunestoneIndex(t)].PkScript = []byte{0x6a}
+
+			record, payment := f.WithTx(t, tx, i)
+
+			ok, _, err = v.call(caller, methodIsValid, record, payment, f.PaymentKey(i), true)
+			require.NoError(t, err)
+			require.False(t, ok, "%d receivers, validator %d", receivers, i)
+		}
+	}
+}
+
 // bytes32 returns the sha256 of s, a 32-byte message like the registration message hash.
 func bytes32(s string) []byte {
 	h := sha256.Sum256([]byte(s))
