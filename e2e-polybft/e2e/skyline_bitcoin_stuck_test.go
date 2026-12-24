@@ -38,25 +38,15 @@ const (
 	roleOther       = "other"
 )
 
-// stuckBatchSystem is the running system the scenarios of Test_SkylineBitcoin_StuckBatch share, one after
-// another. Its user has wBTC on Prime for a payout in each of them.
-type stuckBatchSystem struct {
-	ctx  context.Context
-	apex *cardanofw.ApexSystem
-	btc  *cardanofw.TestBitcoinChain
-	node *btcfw.Node
-	user *cardanofw.TestApexUser
-}
-
 // stuckBatch is a batch of one scenario that waits in the mempool. No block is mined but by the test. Its
 // checks look only at what has happened since the scenario began.
 type stuckBatch struct {
-	*stuckBatchSystem
+	*bitcoinSystem
 
-	// logStart is the length of the relayer log, and spentBefore are the bridge transactions, of the
-	// scenarios before
-	logStart    int
-	spentBefore map[string]bool
+	// logStart is the length of the relayer log of the scenarios before
+	logStart int
+	// spends are the bridge transactions mined in this scenario
+	spends func(t *testing.T) []cardanofw.BitcoinBridgeSpend
 
 	payout bitcoinPayout
 
@@ -106,23 +96,16 @@ func setupBoostSkyline(
 }
 
 // newStuckBatch requests one payout, whose batch the test keeps out of the blocks.
-func (system *stuckBatchSystem) newStuckBatch(t *testing.T, options stuckBatchOptions) *stuckBatch {
+func (system *bitcoinSystem) newStuckBatch(t *testing.T, options stuckBatchOptions) *stuckBatch {
 	t.Helper()
 
 	ctx, apex, btc := system.ctx, system.apex, system.btc
-	s := &stuckBatch{stuckBatchSystem: system, spentBefore: map[string]bool{}}
+	s := &stuckBatch{bitcoinSystem: system, spends: system.newSpends(t)}
 
 	log, err := apex.GetRelayerLog()
 	require.NoError(t, err)
 
 	s.logStart = len(log)
-
-	spends, err := btc.BridgeSpends(ctx)
-	require.NoError(t, err)
-
-	for _, spend := range spends {
-		s.spentBefore[spend.TxID] = true
-	}
 
 	var receiver string
 
@@ -192,16 +175,6 @@ func (s *stuckBatch) relayerLog(t *testing.T) string {
 	require.GreaterOrEqual(t, len(log), s.logStart, "the relayer log was truncated")
 
 	return log[s.logStart:]
-}
-
-// spends are the bridge transactions mined in this scenario.
-func (s *stuckBatch) spends(t *testing.T) []cardanofw.BitcoinBridgeSpend {
-	t.Helper()
-
-	spends, err := s.btc.BridgeSpends(s.ctx)
-	require.NoError(t, err)
-
-	return slices.DeleteFunc(spends, func(spend cardanofw.BitcoinBridgeSpend) bool { return s.spentBefore[spend.TxID] })
 }
 
 func (s *stuckBatch) getTx(t *testing.T, txid string) *wire.MsgTx {
@@ -479,12 +452,7 @@ func (s *stuckBatch) requireCancelled(t *testing.T, cancel string) {
 // scenario leaves its batch settled, a new payout begins the next one, and after a failure the others do not
 // run. One of them runs alone with -run 'SkylineBitcoin_StuckBatch/Pinning'.
 func Test_SkylineBitcoin_StuckBatch(t *testing.T) {
-	scenarios := []struct {
-		name string
-		run  func(t *testing.T, system *stuckBatchSystem)
-		// always runs also where the redundant tests are skipped
-		always bool
-	}{
+	scenarios := []bitcoinScenario{
 		// first, because its fee rates count on a node without a fee estimate
 		{name: "FeeSpike", run: scenarioFeeSpike},
 		{name: "CancelReplacesBoostedBatch", run: scenarioCancelReplacesBoostedBatch, always: true},
@@ -505,31 +473,17 @@ func Test_SkylineBitcoin_StuckBatch(t *testing.T) {
 		config.ExtraNodeArgs = btcfw.SmallBlocksArgs()
 	})
 
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
-
-	system := &stuckBatchSystem{ctx: ctx, apex: apex, btc: btc, node: btc.Node(), user: apex.Users[0]}
+	system := newBitcoinSystem(ctx, apex, btc)
 
 	bridgeToPrime(t, ctx, apex, system.user, int64(len(scenarios)+2)*stuckPayoutSats)
 
-	for _, scenario := range scenarios {
-		passed := t.Run(scenario.name, func(t *testing.T) {
-			if !scenario.always && cardanofw.ShouldSkipE2RRedundantTests() {
-				t.Skip()
-			}
-
-			scenario.run(t, system)
-			require.True(t, apex.ApexBridgeProcessesRunning())
-		})
-		require.True(t, passed, "the system is in an unknown state, the scenarios after %s do not run", scenario.name)
-	}
+	system.run(t, scenarios)
 }
 
 // scenarioFeeSpike fills the blocks with transactions that pay more than the batch, but less
 // than the batch with its boost. The batch stays out until the relayer boosts it, and is in the very next
 // block then.
-func scenarioFeeSpike(t *testing.T, system *stuckBatchSystem) {
+func scenarioFeeSpike(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -576,7 +530,7 @@ func scenarioFeeSpike(t *testing.T, system *stuckBatchSystem) {
 // scenarioPinning lets the receiver spend the output of the stuck batch in a child with a low
 // fee. A TRUC transaction has one unconfirmed child at most, so this one stands in the way of the boost.
 // The boost must evict it.
-func scenarioPinning(t *testing.T, system *stuckBatchSystem) {
+func scenarioPinning(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -644,7 +598,7 @@ func scenarioPinning(t *testing.T, system *stuckBatchSystem) {
 }
 
 // scenarioBoostConfirms mines the boosted batch before the cancel is due: there is no cancel.
-func scenarioBoostConfirms(t *testing.T, system *stuckBatchSystem) {
+func scenarioBoostConfirms(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -668,7 +622,7 @@ func scenarioBoostConfirms(t *testing.T, system *stuckBatchSystem) {
 
 // scenarioBoostThenCancel fills the blocks with transactions that pay more than the relayer may
 // spend on a boost. The batch is boosted, stays out all the same, and is cancelled.
-func scenarioBoostThenCancel(t *testing.T, system *stuckBatchSystem) {
+func scenarioBoostThenCancel(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -731,7 +685,7 @@ func scenarioBoostThenCancel(t *testing.T, system *stuckBatchSystem) {
 // scenarioCancelReplacesBoostedBatch has the batch and its boost in the mempool when the cancel
 // is due. They pay more than the cancel alone, so the relayer must send it with a child of its own, and the
 // node must take the two in place of the batch and its boost.
-func scenarioCancelReplacesBoostedBatch(t *testing.T, system *stuckBatchSystem) {
+func scenarioCancelReplacesBoostedBatch(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -757,7 +711,7 @@ func scenarioCancelReplacesBoostedBatch(t *testing.T, system *stuckBatchSystem) 
 
 // scenarioPreSignedCancel sends the cancel the validators have signed together with the batch.
 // Up to its lock time the node must refuse it, or anybody who has it could cancel the batch at once.
-func scenarioPreSignedCancel(t *testing.T, system *stuckBatchSystem) {
+func scenarioPreSignedCancel(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -812,7 +766,7 @@ func scenarioPreSignedCancel(t *testing.T, system *stuckBatchSystem) {
 // scenarioStuckBatchRebroadcast mines the original batch while the cancel is already in the
 // mempool, as a miner that has never seen the cancel would. The batch has paid, so it must count as
 // executed: no failure, no new batch and no refund.
-func scenarioStuckBatchRebroadcast(t *testing.T, system *stuckBatchSystem) {
+func scenarioStuckBatchRebroadcast(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx
@@ -838,7 +792,7 @@ func scenarioStuckBatchRebroadcast(t *testing.T, system *stuckBatchSystem) {
 
 // scenarioRelayerRestart restarts the relayer between the boost and the cancel. It must go on
 // from what it has stored: no second boost, and the cancel at the same height.
-func scenarioRelayerRestart(t *testing.T, system *stuckBatchSystem) {
+func scenarioRelayerRestart(t *testing.T, system *bitcoinSystem) {
 	t.Helper()
 
 	ctx := system.ctx

@@ -270,35 +270,21 @@ func Test_SkylineBitcoin_Framework(t *testing.T) {
 	})
 }
 
-// Test_SkylineBitcoin_PrimeRoundTrip bridges BTC from Bitcoin to wBTC on Prime and back, with the
+// scenarioPrimeRoundTrip bridges BTC from Bitcoin to wBTC on Prime and back, with the
 // Bitcoin oracle, batcher and relayer running in the validator components:
 //   - Bitcoin -> Prime: a SKY deposit to the bridging address mints wBTC to the user on Prime;
 //   - Prime -> Bitcoin: the user burns that wBTC on Prime, and a Bitcoin batch pays the BTC to the
 //     user's Bitcoin address.
 //
 // Each direction waits for the receiver's balance to grow by exactly the bridged amount.
-func Test_SkylineBitcoin_PrimeRoundTrip(t *testing.T) {
+func scenarioPrimeRoundTrip(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
+
 	// wBTC has 6 decimals on Prime, so one wBTC unit is 100 sat; the amount is a whole number of
 	// them and nothing is rounded away
 	const amountSats = int64(1_000_000) // 0.01 BTC
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	bitcoinConfig := cardanofw.NewBitcoinChainConfig(true)
-	bitcoinConfig.ConfirmationBlockCount = 2
-
-	apex := cardanofw.SetupAndRunSkylineBridge(
-		t, ctx,
-		cardanofw.WithAPIKey("test_api_key"),
-		cardanofw.WithBitcoinConfig(bitcoinConfig),
-		cardanofw.WithBitcoinInValidatorComponents(true),
-		cardanofw.WithUserCnt(1),
-	)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex := system.ctx, system.apex
 
 	user := apex.Users[0]
 	amount := cardanofw.SatToWei(big.NewInt(amountSats))
@@ -514,21 +500,16 @@ func bridgeBitcoinToPrimeRounded(
 	require.NoError(t, err)
 }
 
-// Test_SkylineBitcoin_BatchTag checks that every transaction that spends a coin of the bridging or
+// scenarioBatchTag checks that every transaction that spends a coin of the bridging or
 // the fee address carries exactly one tag, SKYB ‖ batch id for a batch or SKYC ‖ batch id for a
 // cancel, and that the ids are those of the batches confirmed on Blade: every batch id from 1 to
 // the last confirmed one is on Bitcoin exactly once, and no other id is.
-func Test_SkylineBitcoin_BatchTag(t *testing.T) {
+func scenarioBatchTag(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
+
 	const payouts = 3
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
 
 	user := apex.Users[0]
 	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
@@ -575,21 +556,16 @@ func Test_SkylineBitcoin_BatchTag(t *testing.T) {
 	require.Len(t, seen, int(lastID), "a tagged transaction carries an id Blade never confirmed: %v", seen)
 }
 
-// Test_SkylineBitcoin_HotWalletIncrement sends a SKY fund deposit to the bridging address and
+// scenarioHotWalletIncrement sends a SKY fund deposit to the bridging address and
 // checks that the oracle turns it into a hot wallet increment: the bitcoin token quantity of the
 // bridge contract grows by exactly the deposit, as does the BTC at the bridging address. The
 // framework funds the bridging address the same way at setup, which is checked first.
-func Test_SkylineBitcoin_HotWalletIncrement(t *testing.T) {
+func scenarioHotWalletIncrement(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
+
 	const fundSats = int64(50_000)
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
 
 	quantity := func() *big.Int {
 		q, err := apex.GetChainTokenQuantity(cardanofw.ChainIDBitcoin)
@@ -621,24 +597,16 @@ func Test_SkylineBitcoin_HotWalletIncrement(t *testing.T) {
 	require.Equal(t, bridgeBefore+fundSats, bitcoinBalanceSats(t, ctx, btc, btc.BridgingAddress()))
 }
 
-// Test_SkylineBitcoin_LiquidityInvariant bridges BTC both ways and checks after every transfer
+// scenarioLiquidityInvariant bridges BTC both ways and checks after every transfer
 // that the bitcoin token quantity of the bridge contract equals the BTC at the bridging address
 // (the fee address excluded). At the end it checks the fee address: it gained exactly the fee
 // address bridging amount of every payout request, less the network fees and anchors of the
 // batches.
-func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
-	if cardanofw.ShouldSkipE2RRedundantTests() {
-		t.Skip()
-	}
+func scenarioLiquidityInvariant(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	user := apex.Users[0]
 	sats := func(v int64) *big.Int { return cardanofw.SatToWei(big.NewInt(v)) }
@@ -662,7 +630,7 @@ func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
 		fmt.Printf("%s: contract quantity == bridging address == %s sat\n", step, cardanofw.WeiToSat(quantity))
 	}
 
-	requireInvariant("after setup")
+	requireInvariant("before the transfers")
 
 	feeBefore := bitcoinBalanceSats(t, ctx, btc, btc.FeeAddress())
 
@@ -682,8 +650,7 @@ func Test_SkylineBitcoin_LiquidityInvariant(t *testing.T) {
 		requireInvariant(fmt.Sprintf("after the payout of %d sat", amount))
 	}
 
-	spends, err := btc.BridgeSpends(ctx)
-	require.NoError(t, err)
+	spends := newSpends(t)
 
 	var costSats int64
 
@@ -1139,7 +1106,7 @@ func Test_SkylineBitcoin_Consolidation(t *testing.T) {
 	}, booksTimeout, 2*time.Second, "the contract quantity must equal the %s wei held", held)
 }
 
-// Test_SkylineBitcoin_DepositRBF replaces an unconfirmed deposit that does not signal BIP125
+// scenarioDepositRBF replaces an unconfirmed deposit that does not signal BIP125
 // replaceability with another one that pays a higher fee (full RBF), and checks that:
 //   - the request is tracked and executed under the txid of the replacement;
 //   - only the amount of the replacement is credited;
@@ -1148,7 +1115,9 @@ func Test_SkylineBitcoin_Consolidation(t *testing.T) {
 //
 // A second user spends the coin of its deposit elsewhere: the API reports that deposit as failed once
 // the other payment is confirmed, not before, and nothing is credited (AD-1310).
-func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
+func scenarioDepositRBF(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
+
 	const (
 		apiKey          = "test_api_key"
 		replacedSats    = int64(1_000_000)
@@ -1156,16 +1125,9 @@ func Test_SkylineBitcoin_DepositRBF(t *testing.T) {
 		replacementRate = 20               // sat/vB, ten times the rate of the first deposit
 	)
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
 
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 2)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
-
-	user, loser, node := apex.Users[0], apex.Users[1], btc.Node()
+	user, loser, node := apex.Users[1], apex.Users[2], btc.Node()
 
 	apiURL, err := apex.GetBridgingAPI()
 	require.NoError(t, err)

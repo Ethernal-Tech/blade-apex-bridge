@@ -157,26 +157,16 @@ func requirePayouts(t *testing.T, spends []cardanofw.BitcoinBridgeSpend, payouts
 	require.ElementsMatch(t, expected, paid, "every request must be paid exactly once")
 }
 
-// Test_SkylineBitcoin_RelayerDown stops the relayer before a batch is confirmed on Blade. Nothing
+// scenarioRelayerDown stops the relayer before a batch is confirmed on Blade. Nothing
 // may reach Bitcoin until it runs again, and then the batch must be submitted. The relayer is
 // restarted once more while the batch waits in the mempool: it must not submit a second one.
-func Test_SkylineBitcoin_RelayerDown(t *testing.T) {
-	if cardanofw.ShouldSkipE2RRedundantTests() {
-		t.Skip()
-	}
+func scenarioRelayerDown(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	user, node := apex.Users[0], btc.Node()
-
-	bridgeToPrime(t, ctx, apex, user, 5_000_000)
 
 	batchBefore, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
 	require.NoError(t, err)
@@ -200,7 +190,7 @@ func Test_SkylineBitcoin_RelayerDown(t *testing.T) {
 	size, err := node.MempoolSize(ctx)
 	require.NoError(t, err)
 	require.Zero(t, size, "nothing may be submitted without the relayer")
-	requireBitcoinPayouts(t, ctx, btc)
+	requirePayouts(t, newSpends(t))
 
 	// no block is mined, so the batch stays in the mempool
 	require.NoError(t, apex.StartRelayer(ctx))
@@ -225,29 +215,21 @@ func Test_SkylineBitcoin_RelayerDown(t *testing.T) {
 
 	// a second submission would only show later
 	time.Sleep(30 * time.Second)
-	requireBitcoinPayouts(t, ctx, btc, payout)
+	requirePayouts(t, newSpends(t), payout)
 
 	batchAfter, err := apex.GetLastConfirmedBatchID(cardanofw.ChainIDBitcoin)
 	require.NoError(t, err)
 	require.Equal(t, batchBefore+1, batchAfter)
 }
 
-// Test_SkylineBitcoin_ValidatorDown stops the components of validators one by one. With 3 of 4 the
+// scenarioValidatorDown stops the components of validators one by one. With 3 of 4 the
 // bridge still pays out. With 2 of 4 there is no quorum: no request is confirmed and no batch is
 // made. When a validator comes back, the waiting request is paid, once.
-func Test_SkylineBitcoin_ValidatorDown(t *testing.T) {
-	if cardanofw.ShouldSkipE2RRedundantTests() {
-		t.Skip()
-	}
+func scenarioValidatorDown(t *testing.T, system *bitcoinSystem) {
+	t.Helper()
 
-	ctx, cncl := context.WithCancel(context.Background())
-	defer cncl()
-
-	apex, btc := setupBitcoinSkyline(t, ctx, 2, 1)
-
-	defer func() {
-		require.True(t, apex.ApexBridgeProcessesRunning())
-	}()
+	ctx, apex, btc := system.ctx, system.apex, system.btc
+	newSpends := system.newSpends(t)
 
 	require.Equal(t, 4, apex.GetValidatorsCount())
 
@@ -256,8 +238,6 @@ func Test_SkylineBitcoin_ValidatorDown(t *testing.T) {
 		user          = apex.Users[0]
 		third, fourth = apex.GetValidator(t, 2), apex.GetValidator(t, 3)
 	)
-
-	bridgeToPrime(t, ctx, apex, user, 5_000_000)
 
 	require.NoError(t, fourth.Stop())
 	fmt.Println("3 of 4 validators run")
@@ -282,7 +262,7 @@ func Test_SkylineBitcoin_ValidatorDown(t *testing.T) {
 
 		return batchErr == nil && batch != batchBefore || nonceErr == nil && nonce != nonceBefore
 	}, 2*time.Minute, 2*time.Second, "2 of 4 validators confirmed a request or a batch")
-	requireBitcoinPayouts(t, ctx, btc, withQuorum)
+	requirePayouts(t, newSpends(t), withQuorum)
 
 	require.NoError(t, third.Start(ctx, false))
 	fmt.Println("3 of 4 validators run again")
@@ -291,7 +271,7 @@ func Test_SkylineBitcoin_ValidatorDown(t *testing.T) {
 
 	require.NoError(t, fourth.Start(ctx, false))
 	time.Sleep(30 * time.Second)
-	requireBitcoinPayouts(t, ctx, btc, withQuorum, withoutQuorum)
+	requirePayouts(t, newSpends(t), withQuorum, withoutQuorum)
 }
 
 // Test_SkylineBitcoin_Reorg removes deposits from the chain. One that is not yet confirmed deep
