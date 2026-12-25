@@ -883,7 +883,8 @@ func SetupRemoteApexBridge(
 			vectorRemoteConfig.MinBridgingFeeForTokens, vectorRemoteConfig.MinOperationFee, vectorRemoteConfig.TreasuryAddress),
 		NexusConfig: NewRemoteNexusChainConfig(true,
 			nexusRemoteConfig.MinBridgingFee, nexusRemoteConfig.MinOperationFee, "", map[uint16]Token{}),
-		APIKey: remoteConfig.BridgingAPIKey,
+		TempoConfig: NewTempoChainConfig(false),
+		APIKey:      remoteConfig.BridgingAPIKey,
 	}
 
 	for _, opt := range apexOpts {

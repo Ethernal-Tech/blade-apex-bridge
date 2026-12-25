@@ -157,6 +157,8 @@ func Test_SkylineTempo_AP3XBridging(t *testing.T) {
 	defer cncl()
 
 	tempoConfig := cardanofw.NewTempoChainConfig(true)
+	// the production currency: since the T13 upgrade an account without pathUSD pays gas with it
+	tempoConfig.OUSDCurrency = true
 
 	apex := cardanofw.SetupAndRunSkylineBridge(
 		t, ctx,
@@ -202,6 +204,58 @@ func Test_SkylineTempo_AP3XBridging(t *testing.T) {
 					currencyBalance(t, ctx, tempo, wallet))
 			})
 	}
+
+	t.Run("An account holding only OUSD bridges tAP3X back and pays gas with OUSD", func(t *testing.T) {
+		key, err := crypto.GenerateECDSAKey()
+		require.NoError(t, err)
+
+		ousdOnly := &cardanofw.TestApexUser{HasTempoWallet: true, TempoWallet: key, TempoAddress: key.Address()}
+
+		require.NoError(t, tempo.TransferCurrency(user.TempoWallet, key.Address(), big.NewInt(10_000_000)))
+
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, user, ousdOnly, cardanofw.ChainIDVector, cardanofw.ChainIDTempo, amount,
+			cardanofw.AP3XTokenID, true)
+
+		e2ehelper.ExecuteSingleBridging(
+			t, ctx, apex, ousdOnly, user, cardanofw.ChainIDTempo, cardanofw.ChainIDVector,
+			new(big.Int).Div(amount, big.NewInt(2)), cardanofw.TAP3XTokenID, true)
+
+		pathUSD := tempofw.PathUSDAddress.String()
+
+		balances, err := tempo.GetAddressBalanceWithTokenName(ctx, key.Address().String(), pathUSD)
+		require.NoError(t, err)
+		require.Zero(t, balances[pathUSD].Sign(), "the account got pathUSD")
+	})
+
+	t.Run("Six requests to Tempo at once fill two batches and are all delivered", func(t *testing.T) {
+		e2ehelper.ExecuteBridgingWaitAfterSubmits(
+			t, ctx, apex, 6, user, cardanofw.ChainIDVector, cardanofw.ChainIDTempo,
+			cardanofw.DfmToWei(big.NewInt(1_000_000)), cardanofw.AP3XTokenID)
+	})
+
+	t.Run("Relayer without its fee token holds the batch and pays it out once funded", func(t *testing.T) {
+		const relayerIdleCheck = 30 * time.Second
+
+		require.NoError(t, tempo.DrainRelayerFeeToken())
+
+		request := newToTempoRequest(
+			t, ctx, apex, cardanofw.ChainIDVector, user, user, cardanofw.DfmToWei(big.NewInt(5_000_000)))
+		request.submit(t, ctx, apex)
+		request.requireBatched(t, ctx, apex)
+
+		nonceBefore := relayerNonce(t, tempo, apex.TempoInfo.RelayerAddress)
+
+		time.Sleep(relayerIdleCheck)
+
+		require.Equal(t, nonceBefore, relayerNonce(t, tempo, apex.TempoInfo.RelayerAddress),
+			"the relayer sent a transaction without its fee token")
+		require.Equal(t, request.receiverBefore,
+			tokenBalance(t, ctx, apex, user, cardanofw.ChainIDTempo, request.tokensInfo.DstTokenName))
+
+		require.NoError(t, tempo.FundRelayer(ctx))
+		request.requireDelivered(t, ctx, apex, 100)
+	})
 }
 
 // Test_SkylineTempo_CurrencyBridging bridges the Tempo currency to Cardano and back (pathUSD <->

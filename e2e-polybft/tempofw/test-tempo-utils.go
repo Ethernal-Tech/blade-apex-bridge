@@ -27,6 +27,9 @@ const (
 var (
 	// PathUSDAddress is the TIP-20 pathUSD, the default fee token and the bridge currency in e2e
 	PathUSDAddress = types.StringToAddress("0x20c0000000000000000000000000000000000000")
+	// OUSDAddress is the TIP-20 OUSD, the bridge currency on testnet and mainnet. Since the T13 upgrade
+	// an account with neither a fee token preference nor enough pathUSD pays gas with it.
+	OUSDAddress = types.StringToAddress("0x20c0000000000000000000006a37da5c996874be")
 	// TIP20FactoryAddress creates new TIP-20 tokens
 	TIP20FactoryAddress = types.StringToAddress("0x20Fc000000000000000000000000000000000000")
 	// TIP403RegistryAddress holds the transfer and receive policies
