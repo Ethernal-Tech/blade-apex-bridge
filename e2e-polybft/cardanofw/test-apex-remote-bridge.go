@@ -167,6 +167,14 @@ func GetPartnerTestnetSkylineBridgeConfig() *RemoteApexBridgeConfig {
 								TrackDestination:   true,
 							},
 						},
+						ChainIDTempo: {
+							{
+								SourceTokenID:      AP3XTokenID,
+								DestinationTokenID: TAP3XTokenID,
+								TrackSource:        true,
+								TrackDestination:   false,
+							},
+						},
 					},
 				},
 				DefaultMinBridgingFee:   4_000_000,
@@ -227,6 +235,14 @@ func GetPartnerTestnetSkylineBridgeConfig() *RemoteApexBridgeConfig {
 								SourceTokenID:      USDTTokenID,
 								DestinationTokenID: USDTTokenID,
 								TrackSource:        false,
+								TrackDestination:   false,
+							},
+						},
+						ChainIDTempo: {
+							{
+								SourceTokenID:      AP3XTokenID,
+								DestinationTokenID: TAP3XTokenID,
+								TrackSource:        true,
 								TrackDestination:   false,
 							},
 						},
@@ -429,6 +445,14 @@ func GetPartnerTestnetSkylineBridgeConfig() *RemoteApexBridgeConfig {
 						},
 					},
 					DestChain: map[ChainID][]Direction{
+						ChainIDTempo: {
+							{
+								SourceTokenID:      AP3XTokenID,
+								DestinationTokenID: TAP3XTokenID,
+								TrackSource:        false,
+								TrackDestination:   false,
+							},
+						},
 						ChainIDCardano: {
 							{
 								SourceTokenID:      XADATokenID,
@@ -679,6 +703,56 @@ func GetPartnerTestnetSkylineBridgeConfig() *RemoteApexBridgeConfig {
 				MinOperationFee: big.NewInt(0),
 				TreasuryAddress: "",
 			},
+			// the Tempo addresses are filled in after the Moderato deployment
+			ChainIDTempo: {
+				Info: EVMChainInfo{
+					GatewayAddress:           types.ZeroAddress,
+					NativeTokenWalletAddress: types.ZeroAddress,
+					CurrencyTokenAddress:     tempoTestnetOUSDAddress,
+					JSONRPCAddr:              tempoTestnetRPCURL,
+					Tokens: map[uint16]Token{
+						OUSDTokenID: {
+							ChainSpecific:     cardanowallet.AdaTokenName,
+							LockUnlock:        true,
+							IsWrappedCurrency: false,
+						},
+						TAP3XTokenID: {
+							ChainSpecific:     types.ZeroAddress.String(),
+							LockUnlock:        false,
+							IsWrappedCurrency: true,
+						},
+					},
+					DestChain: map[ChainID][]Direction{
+						ChainIDPrime: {
+							{
+								SourceTokenID:      TAP3XTokenID,
+								DestinationTokenID: AP3XTokenID,
+								TrackSource:        false,
+								TrackDestination:   true,
+							},
+						},
+						ChainIDVector: {
+							{
+								SourceTokenID:      TAP3XTokenID,
+								DestinationTokenID: AP3XTokenID,
+								TrackSource:        false,
+								TrackDestination:   true,
+							},
+						},
+						ChainIDNexus: {
+							{
+								SourceTokenID:      TAP3XTokenID,
+								DestinationTokenID: AP3XTokenID,
+								TrackSource:        false,
+								TrackDestination:   false,
+							},
+						},
+					},
+				},
+				MinBridgingFee:  big.NewInt(tempoUSD),
+				MinOperationFee: big.NewInt(0),
+				TreasuryAddress: "",
+			},
 		},
 		SolanaChains: map[string]RemoteSolanaChainConfig{
 			ChainIDSolana: {
@@ -901,6 +975,7 @@ func SetupSkylineRemoteBridge(
 	arbitrumRemoteConfig := remoteConfig.EVMChains[ChainIDArbitrum]
 	scrollRemoteConfig := remoteConfig.EVMChains[ChainIDScroll]
 	unichainRemoteConfig := remoteConfig.EVMChains[ChainIDUnichain]
+	tempoRemoteConfig := remoteConfig.EVMChains[ChainIDTempo]
 	solanaRemoteConfig := remoteConfig.SolanaChains[ChainIDSolana]
 	apexConfig := &ApexSystemConfig{
 		PrimeConfig: NewRemotePrimeChainConfig(
@@ -936,6 +1011,9 @@ func SetupSkylineRemoteBridge(
 		UnichainConfig: NewRemoteUnichainChainConfig(true,
 			unichainRemoteConfig.MinBridgingFee, unichainRemoteConfig.MinOperationFee,
 			unichainRemoteConfig.TreasuryAddress, unichainRemoteConfig.Info.Tokens),
+		TempoConfig: NewRemoteTempoChainConfig(
+			tempoRemoteConfig.MinBridgingFee, tempoRemoteConfig.MinOperationFee,
+			tempoRemoteConfig.TreasuryAddress, tempoRemoteConfig.Info.Tokens),
 		SolanaConfig: NewRemoteSolanaChainConfig(true,
 			solanaRemoteConfig.MinBridgingFee, solanaRemoteConfig.MinOperationFee, solanaRemoteConfig.TreasuryAddress),
 		APIKey: remoteConfig.BridgingAPIKey,
@@ -1039,6 +1117,8 @@ func SetupSkylineRemoteBridge(
 		indexer:               e2eindexer.NewTxsExecutedComponentDummy(),
 	}
 
+	tempoChain := NewRemoteTestTempoChain(apexConfig.TempoConfig, tempoRemoteConfig.Info)
+
 	solanaChain := &TestSolanaChain{
 		config:      apexConfig.SolanaConfig,
 		relayerAddr: solanaRemoteConfig.Info.RelayerAddress,
@@ -1060,6 +1140,7 @@ func SetupSkylineRemoteBridge(
 			ArbitrumConfig: apexConfig.ArbitrumConfig,
 			ScrollConfig:   apexConfig.ScrollConfig,
 			UnichainConfig: apexConfig.UnichainConfig,
+			TempoConfig:    apexConfig.TempoConfig,
 			SolanaConfig:   apexConfig.SolanaConfig,
 		}),
 	)
@@ -1075,7 +1156,7 @@ func SetupSkylineRemoteBridge(
 		chains: []ITestApexChain{
 			primeChain, vectorChain, cardanoChain, nexusChain, polygonChain,
 			ethereumChain, katanaChain, seiChain, arbitrumChain, scrollChain, unichainChain,
-			solanaChain},
+			tempoChain, solanaChain},
 		bridgingAPIs: remoteConfig.BridgingAPIs,
 		PrimeInfo:    primeRemoteConfig.Info,
 		VectorInfo:   vectorRemoteConfig.Info,
@@ -1088,6 +1169,7 @@ func SetupSkylineRemoteBridge(
 		ArbitrumInfo: arbitrumRemoteConfig.Info,
 		ScrollInfo:   scrollRemoteConfig.Info,
 		UnichainInfo: unichainRemoteConfig.Info,
+		TempoInfo:    tempoRemoteConfig.Info,
 		SolanaInfo:   solanaRemoteConfig.Info,
 		EcosystemTokens: map[uint16]string{
 			AP3XTokenID:         cardanowallet.AdaTokenName,
@@ -1115,6 +1197,8 @@ func SetupSkylineRemoteBridge(
 			WSOLTokenID:         WSOLANATokenName,
 			ASOLTokenID:         ASOLTokenName,
 			SAP3XTokenID:        SAP3XTokenName,
+			OUSDTokenID:         OUSDTokenName,
+			TAP3XTokenID:        TAP3XTokenName,
 		},
 		chainIDConfigPath: chainIDConfigDir,
 	}

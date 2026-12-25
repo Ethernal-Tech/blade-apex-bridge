@@ -42,7 +42,12 @@ const (
 
 	// every test user gets this much of a currency token the test creates
 	tempoUserCurrencyAmount = 1_000_000 * tempoUSD
+
+	tempoTestnetRPCURL = "https://rpc.moderato.tempo.xyz"
 )
+
+// tempoTestnetOUSDAddress is OUSD, the currency of the bridge on Moderato
+var tempoTestnetOUSDAddress = types.StringToAddress("0x20c0000000000000000000006a37da5c996874be")
 
 // NewTempoChainConfig returns the config of a local Tempo chain. The currency is pathUSD unless
 // CreateCurrencyToken is set; every amount is in the 6-decimal units of Tempo stablecoins.
@@ -74,6 +79,39 @@ func NewTempoChainConfig(isEnabled bool) *TestEVMChainConfig {
 				Symbol: TAP3XTokenName,
 			},
 		},
+	}
+}
+
+// NewRemoteTempoChainConfig returns the config of a deployed Tempo chain whose currency is OUSD.
+// The fees are in the 6-decimal units of Tempo stablecoins.
+func NewRemoteTempoChainConfig(
+	minBridgingFee, minOperationFee *big.Int, treasuryAddress string, tokensAddrs map[uint16]Token,
+) *TestEVMChainConfig {
+	return &TestEVMChainConfig{
+		ChainID:            ChainIDTempo,
+		IsEnabled:          true,
+		MinBridgingFee:     minBridgingFee,
+		MinOperationFee:    minOperationFee,
+		CurrencyID:         OUSDTokenID,
+		TreasuryAddress:    treasuryAddress,
+		CurrencyToken:      true,
+		LockUnlockTokens:   []EVMTokenInfo{},
+		MintTokens:         []EVMTokenInfo{},
+		ConfigurableTokens: getEvmConfigurableTokens(tokensAddrs),
+	}
+}
+
+// NewRemoteTestTempoChain returns a deployed Tempo chain; info.CurrencyTokenAddress is the currency
+func NewRemoteTestTempoChain(config *TestEVMChainConfig, info EVMChainInfo) *TestTempoChain {
+	return &TestTempoChain{
+		TestEVMChain: &TestEVMChain{
+			config:                config,
+			gatewayAddr:           info.GatewayAddress,
+			nativeTokenWalletAddr: info.NativeTokenWalletAddress,
+			jsonRPCAddr:           info.JSONRPCAddr,
+			indexer:               e2eindexer.NewTxsExecutedComponentDummy(),
+		},
+		currencyToken: info.CurrencyTokenAddress,
 	}
 }
 

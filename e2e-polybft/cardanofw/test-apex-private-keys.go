@@ -24,6 +24,7 @@ type ApexPrivateKeys struct {
 	ArbitrumPrivateKey              string `json:"arbitrumPK"`
 	ScrollPrivateKey                string `json:"scrollPK"`
 	UnichainPrivateKey              string `json:"unichainPK"`
+	TempoPrivateKey                 string `json:"tempoPK"`
 	SolanaPrivateKey                string `json:"solanaPK"`
 }
 
@@ -35,9 +36,9 @@ func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
 	}
 
 	var (
-		vector, cardano                                                   *wallet.Wallet
-		nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain *crypto.ECDSAKey
-		solana                                                            *solanawallet.Wallet
+		vector, cardano                                                          *wallet.Wallet
+		nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain, tempo *crypto.ECDSAKey
+		solana                                                                   *solanawallet.Wallet
 	)
 
 	if len(keys.VectorPaymentSigningKeyCborHex) > 0 {
@@ -111,6 +112,13 @@ func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
 		}
 	}
 
+	if len(keys.TempoPrivateKey) > 0 {
+		tempo, err = newEvmWallet(keys.TempoPrivateKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if len(keys.SolanaPrivateKey) > 0 {
 		solana, err = newSolanaWalletFromBase58(keys.SolanaPrivateKey)
 		if err != nil {
@@ -130,6 +138,7 @@ func (keys *ApexPrivateKeys) Wallets() (*apexUserWallets, error) {
 		Arbitrum: arbitrum,
 		Scroll:   scroll,
 		Unichain: unichain,
+		Tempo:    tempo,
 		Solana:   solana,
 	}, nil
 }

@@ -812,10 +812,12 @@ func (r *toTempoRequest) submit(t *testing.T, ctx context.Context, apex *cardano
 	t.Helper()
 
 	require.NoError(t, r.send(ctx, apex))
-	r.requireSent(t, ctx, apex)
+	r.requireSent(t, ctx, apex, 30)
 }
 
-func (r *toTempoRequest) requireSent(t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem) {
+func (r *toTempoRequest) requireSent(
+	t *testing.T, ctx context.Context, apex *cardanofw.ApexSystem, numRetries int,
+) {
 	t.Helper()
 
 	fmt.Printf("Tx sent. hash: %s\n", r.txHash)
@@ -825,7 +827,7 @@ func (r *toTempoRequest) requireSent(t *testing.T, ctx context.Context, apex *ca
 
 	balance, err := apex.WaitForAmount(ctx, r.sender, r.srcChain, func(val *big.Int) bool {
 		return val.Cmp(atMost) <= 0
-	}, 30, 2*time.Second, r.tokensInfo.SrcTokenName)
+	}, numRetries, 2*time.Second, r.tokensInfo.SrcTokenName)
 	require.NoError(t, err)
 
 	r.senderAfterSend = balance

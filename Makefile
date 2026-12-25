@@ -211,6 +211,24 @@ test-testnet-e2e-skyline-solana: check-go
 	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
 	go test -v -timeout=7h ./e2e-polybft/e2e/... -run "SkylineSolanaTestnetBridge"
 
+.PHONY: fund-testnet-e2e-skyline-tempo
+fund-testnet-e2e-skyline-tempo: check-go
+	go build -o artifacts/blade .
+	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
+	go test -v -timeout=1h ./e2e-polybft/e2e/... -run "Test_E2E_SkylineTempoTestnetFund"
+
+.PHONY: testnet-e2e-skyline-tempo-print-balances
+testnet-e2e-skyline-tempo-print-balances: check-go
+	go build -o artifacts/blade .
+	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
+	go test -v -timeout=1h ./e2e-polybft/e2e/... -run "Test_E2E_SkylineTempoTestnetPrintBalances"
+
+.PHONY: test-testnet-e2e-skyline-tempo
+test-testnet-e2e-skyline-tempo: check-go
+	go build -o artifacts/blade .
+	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
+	go test -v -timeout=7h ./e2e-polybft/e2e/... -run "SkylineTempoTestnetBridge"
+
 .PHONY: test-testnet-e2e-skyline-bridge-colored-coins
 test-testnet-e2e-skyline-bridge-colored-coins: check-go
 	go build -o artifacts/blade .
@@ -293,6 +311,9 @@ help:
 	@printf "  %-35s - %s\n" "testnet-e2e-skyline-solana-print-balances" "Print balances of wallets for end-to-end tests for Skyline with Solana tests"
 	@printf "  %-35s - %s\n" "test-testnet-e2e-apex-bridge" "Run end-to-end tests for Apex Bridge Testnet"
 	@printf "  %-35s - %s\n" "test-testnet-e2e-skyline-solana" "Run end-to-end tests for Skyline Solana Testnet"
+	@printf "  %-35s - %s\n" "fund-testnet-e2e-skyline-tempo" "Fund the wallet for end-to-end tests for Skyline Tempo Testnet"
+	@printf "  %-35s - %s\n" "testnet-e2e-skyline-tempo-print-balances" "Print balances of the wallet for end-to-end tests for Skyline Tempo Testnet"
+	@printf "  %-35s - %s\n" "test-testnet-e2e-skyline-tempo" "Run end-to-end tests for Skyline Tempo Testnet"
 	@printf "  %-35s - %s\n" "test-testnet-e2e-skyline-bridge-colored-coins" "Run end-to-end testnet tests for Skyline Bridge Colored coins"
 	@printf "  %-35s - %s\n" "full-test-testnet-e2e-apex-bridge" "Run fund wallets, end-to-end tests and defund wallets for Apex Bridge Testnet"
 	@printf "  %-35s - %s\n" "update-apex-contracts" "Update Apex Bridge smart contracts and bindings"

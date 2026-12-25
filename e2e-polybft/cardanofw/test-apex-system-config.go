@@ -77,6 +77,9 @@ const (
 	PathUSDTokenID  uint16 = 37
 	TAP3XTokenID    uint16 = 38
 	CPathUSDTokenID uint16 = 39
+
+	// OUSD is the Tempo currency on testnet and mainnet; it only pays the fees
+	OUSDTokenID uint16 = 40
 )
 
 // Human readable token names
@@ -115,6 +118,7 @@ const (
 	PathUSDTokenName  = "pathUSD"
 	TAP3XTokenName    = "tAP3X"
 	CPathUSDTokenName = "cPathUSD"
+	OUSDTokenName     = "OUSD"
 	WSOLMintAddress   = "So11111111111111111111111111111111111111112"
 )
 
