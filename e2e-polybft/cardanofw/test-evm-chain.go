@@ -81,6 +81,29 @@ type TestEVMChainConfig struct {
 
 	TreasuryAddress string
 
+	// GatewayBranch is the apex-evm-gateway branch the gateway is deployed from; empty means GatewayBranch
+	GatewayBranch string
+
+	// GatewayDir is a local apex-evm-gateway checkout with compiled contracts (npx hardhat compile). When set,
+	// the gateway is deployed from its artifacts instead of a clone of GatewayBranch, so that contract
+	// changes can be tested before they are pushed. The directory is only read.
+	GatewayDir string
+
+	// CurrencyToken is set on a chain without a native coin (Tempo): the currency is a token the gateway
+	// pulls with transferFrom, so sendtx gets --src-currency-token
+	CurrencyToken bool
+
+	// CreateCurrencyToken makes the test create its own TIP-20 as the Tempo gateway currency instead of
+	// pathUSD, so that it controls the currency's transfer policy
+	CreateCurrencyToken bool
+
+	// OUSDCurrency makes OUSD, the production currency, the Tempo gateway currency instead of pathUSD
+	OUSDCurrency bool
+
+	// BridgeCurrency also bridges the Tempo currency to Cardano (pathUSD <-> cPathUSD). Production bridges
+	// only AP3X to Tempo for now; bridging the currency stays supported and is enabled by configuration.
+	BridgeCurrency bool
+
 	// Tokens that should be locked/unlocked on this chain
 	LockUnlockTokens []EVMTokenInfo
 
@@ -741,19 +764,7 @@ func (ec *TestEVMChain) DeployMintingContract(ctx context.Context, chainIDsConfi
 		fmt.Printf("Deployed ERC20 token for token = %+v, token addr = %+v and chain id = %s\n",
 			token, tokenAddr, ec.ChainID())
 
-		params := []string{
-			bridgeAdminCommand,
-			"register-gateway-token",
-			chainFlag, ec.ChainID(),
-			chainIDsConfigFlag, chainIDsConfig,
-			"--node-url", ec.jsonRPCAddr,
-			keyFlag, hex.EncodeToString(pk),
-			gatewayAddrFlag, ec.gatewayAddr.String(),
-			"--token-sc-addr", tokenAddr.String(),
-			tokenIDFlag, fmt.Sprint(token.ID),
-			tokenNameFlag, token.Name,
-			tokenSymbolFlag, token.Symbol,
-		}
+		params := ec.registerGatewayTokenArgs(chainIDsConfig, pk, tokenAddr, token)
 
 		if err := retry(ctx, "", func() error {
 			tokenAddr, execErr = regexHelper(params, "contractAddr")
@@ -767,19 +778,7 @@ func (ec *TestEVMChain) DeployMintingContract(ctx context.Context, chainIDsConfi
 	}
 
 	for _, token := range ec.config.MintTokens {
-		params := []string{
-			bridgeAdminCommand,
-			"register-gateway-token",
-			chainFlag, ec.ChainID(),
-			"--node-url", ec.jsonRPCAddr,
-			chainIDsConfigFlag, chainIDsConfig,
-			keyFlag, hex.EncodeToString(pk),
-			gatewayAddrFlag, ec.gatewayAddr.String(),
-			"--token-sc-addr", "0x0000000000000000000000000000000000000000",
-			tokenIDFlag, fmt.Sprint(token.ID),
-			tokenNameFlag, token.Name,
-			tokenSymbolFlag, token.Symbol,
-		}
+		params := ec.registerGatewayTokenArgs(chainIDsConfig, pk, types.ZeroAddress, token)
 
 		if err := retry(ctx, "", func() error {
 			tokenAddr, execErr = regexHelper(params, "contractAddr")
@@ -796,6 +795,26 @@ func (ec *TestEVMChain) DeployMintingContract(ctx context.Context, chainIDsConfi
 	fmt.Println("Mintable tokens =", ec.config.ConfigurableTokens)
 
 	return nil
+}
+
+// registerGatewayTokenArgs returns the bridge-admin register-gateway-token flags; a zero token address
+// makes the gateway deploy a mintable token, any other registers that token as lock/unlock
+func (ec *TestEVMChain) registerGatewayTokenArgs(
+	chainIDsConfig string, adminPk []byte, tokenAddr types.Address, token EVMTokenInfo,
+) []string {
+	return []string{
+		bridgeAdminCommand,
+		"register-gateway-token",
+		chainFlag, ec.ChainID(),
+		chainIDsConfigFlag, chainIDsConfig,
+		"--node-url", ec.jsonRPCAddr,
+		keyFlag, hex.EncodeToString(adminPk),
+		gatewayAddrFlag, ec.gatewayAddr.String(),
+		"--token-sc-addr", tokenAddr.String(),
+		tokenIDFlag, fmt.Sprint(token.ID),
+		tokenNameFlag, token.Name,
+		tokenSymbolFlag, token.Symbol,
+	}
 }
 
 func (ec *TestEVMChain) deployERC20Token(token EVMTokenInfo) (types.Address, error) {
@@ -978,6 +997,13 @@ func (ec *TestEVMChain) FundWallets(ctx context.Context) error {
 func (ec *TestEVMChain) InitContracts(
 	ctx context.Context, bridgeAdmin *crypto.ECDSAKey, bridgeURL, chainIDsConfig string,
 ) error {
+	return ec.deployGateway(ctx, bridgeAdmin, bridgeURL, chainIDsConfig)
+}
+
+// deployGateway deploys the gateway contracts with deploy-evm; extraArgs are appended to its flags
+func (ec *TestEVMChain) deployGateway(
+	ctx context.Context, bridgeAdmin *crypto.ECDSAKey, bridgeURL, chainIDsConfig string, extraArgs ...string,
+) error {
 	pk, err := ec.admin.MarshallPrivateKey()
 	if err != nil {
 		return err
@@ -985,8 +1011,10 @@ func (ec *TestEVMChain) InitContracts(
 
 	regexHelper := func(workingDirectory string, params []string) (types.Address, types.Address, error) {
 		// if everything works fine, the working directory will be reused
-		if err := common.CreateDirSafe(workingDirectory, 0750); err != nil {
-			return types.Address{}, types.Address{}, err
+		if workingDirectory != "" {
+			if err := common.CreateDirSafe(workingDirectory, 0750); err != nil {
+				return types.Address{}, types.Address{}, err
+			}
 		}
 
 		var b bytes.Buffer
@@ -1018,9 +1046,10 @@ func (ec *TestEVMChain) InitContracts(
 		return err
 	}
 
+	// retry removes the working directory after a failed try, so it is never the local checkout
 	workingDirectory := filepath.Join(os.TempDir(), "deploy-apex-bridge-evm-gateway")
 
-	params := []string{
+	params := append([]string{
 		deployEvmCommand,
 		urlFlag, ec.jsonRPCAddr,
 		keyFlag, hex.EncodeToString(pk),
@@ -1029,15 +1058,20 @@ func (ec *TestEVMChain) InitContracts(
 		bridgeURLFlag, bridgeURL,
 		bridgeAddrFlag, contracts.Bridge.String(),
 		"--bridge-key", hex.EncodeToString(bridgeAdminPk),
-		dirFlag, workingDirectory,
 		"--min-fee", ec.config.MinBridgingFee.String(),
 		minBridgingAmountFlag, ec.config.MinBridgingAmount.String(),
 		"--min-token-bridging-amount", ec.config.MinTokenBridgingAmount.String(),
 		minOperationFeeFlag, ec.config.MinOperationFee.String(),
 		"--currency-token-id", fmt.Sprint(ec.config.CurrencyID),
 		"--treasury-addr", ec.config.TreasuryAddress,
-		"--clone",
-		"--branch", GatewayBranch,
+	}, extraArgs...)
+
+	if ec.config.GatewayDir != "" {
+		workingDirectory = ""
+
+		params = append(params, dirFlag, filepath.Join(ec.config.GatewayDir, "artifacts"))
+	} else {
+		params = append(params, dirFlag, workingDirectory, "--clone", "--branch", ec.gatewayBranch())
 	}
 
 	if err := retry(ctx, workingDirectory, func() error {
@@ -1069,7 +1103,7 @@ func (ec *TestEVMChain) UpgradeGatewayContracts(dir string, clone bool, contract
 	}
 
 	if clone {
-		params = append(params, "--clone", "--branch", GatewayBranch, "--repo", GatewayRepositoryURL)
+		params = append(params, "--clone", "--branch", ec.gatewayBranch(), "--repo", GatewayRepositoryURL)
 	}
 
 	for _, contract := range contracts {
@@ -1077,6 +1111,14 @@ func (ec *TestEVMChain) UpgradeGatewayContracts(dir string, clone bool, contract
 	}
 
 	return RunCommand(ResolveApexBridgeBinary(), params, os.Stdout)
+}
+
+func (ec *TestEVMChain) gatewayBranch() string {
+	if ec.config.GatewayBranch == "" {
+		return GatewayBranch
+	}
+
+	return ec.config.GatewayBranch
 }
 
 func retry(ctx context.Context, workingDirectory string, action func() error) error {
@@ -1115,29 +1157,40 @@ func (ec *TestEVMChain) GenerateChainConfigs(
 	validator *TestApexValidator,
 ) error {
 	server := ec.cluster.Servers[indx%len(ec.cluster.Servers)]
-	dbsPath := filepath.Join(validator.dataDirPath, BridgingDBsDir)
 
-	// the batcher binds every batch to the numeric EVM chain id, read here from the running chain
-	rpc, err := JSONRPCClient(server.JSONRPCAddr())
+	args, err := ec.generateConfigsArgs(server.JSONRPCAddr(), validator)
 	if err != nil {
 		return err
 	}
 
+	return RunCommand(ResolveApexBridgeBinary(), args, os.Stdout)
+}
+
+// generateConfigsArgs returns the generate-configs evm-chain flags for a validator using the given node
+func (ec *TestEVMChain) generateConfigsArgs(nodeURL string, validator *TestApexValidator) ([]string, error) {
+	dbsPath := filepath.Join(validator.dataDirPath, BridgingDBsDir)
+
+	// the batcher binds every batch to the numeric EVM chain id, read here from the running chain
+	rpc, err := JSONRPCClient(nodeURL)
+	if err != nil {
+		return nil, err
+	}
+
 	evmChainID, err := rpc.ChainID()
 	if err != nil {
-		return fmt.Errorf("failed to get evm chain id for %s: %w", ec.ChainID(), err)
+		return nil, fmt.Errorf("failed to get evm chain id for %s: %w", ec.ChainID(), err)
 	}
 
 	args := []string{
 		generateConfigsCommand, "evm-chain",
 		chainIDFlag, ec.ChainID(),
-		"--evm-node-url", server.JSONRPCAddr(),
+		"--evm-node-url", nodeURL,
 		"--evm-chain-id", evmChainID.String(),
 		outputDirFlag, validator.GetBridgingConfigsDir(),
 		outputValidatorComponentsFileNameFlag, ValidatorComponentsConfigFileName,
 		outputRelayerFileNameFlag, RelayerConfigFileName,
 		dbsPathFlag, dbsPath,
-		"--relayer-data-dir", validator.server.DataDir(),
+		relayerDataDirFlag, validator.server.DataDir(),
 		"--evm-min-fee-for-bridging", ec.config.MinBridgingFee.String(),
 		minOperationFeeFlag, ec.config.MinOperationFee.String(),
 		"--evm-confirmation-strategy", ec.confirmationStrategy(),
@@ -1150,7 +1203,7 @@ func (ec *TestEVMChain) GenerateChainConfigs(
 		)
 	}
 
-	return RunCommand(ResolveApexBridgeBinary(), args, os.Stdout)
+	return args, nil
 }
 
 func (ec *TestEVMChain) confirmationStrategy() string {
@@ -1339,6 +1392,11 @@ func (ec *TestEVMChain) BridgingRequest(brParams BridgingRequestParams) (string,
 			params = append(params,
 				"--native-token-wallet-contract-addr", ec.nativeTokenWalletAddr.String(),
 				"--src-token-contract-addr", ec.config.ConfigurableTokens[receiverTokenID])
+		}
+
+		// the fees are paid in the currency token whatever token is bridged
+		if ec.config.CurrencyToken {
+			params = append(params, "--src-currency-token")
 		}
 
 		params = appendSendtxDestinationWaitFlags(params, brParams)

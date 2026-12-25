@@ -809,7 +809,8 @@ func SetupRemoteApexBridge(
 			vectorRemoteConfig.MinBridgingFeeForTokens, vectorRemoteConfig.MinOperationFee, vectorRemoteConfig.TreasuryAddress),
 		NexusConfig: NewRemoteNexusChainConfig(true,
 			nexusRemoteConfig.MinBridgingFee, nexusRemoteConfig.MinOperationFee, "", map[uint16]Token{}),
-		APIKey: remoteConfig.BridgingAPIKey,
+		TempoConfig: NewTempoChainConfig(false),
+		APIKey:      remoteConfig.BridgingAPIKey,
 	}
 
 	for _, opt := range apexOpts {
@@ -938,7 +939,8 @@ func SetupSkylineRemoteBridge(
 			unichainRemoteConfig.TreasuryAddress, unichainRemoteConfig.Info.Tokens),
 		SolanaConfig: NewRemoteSolanaChainConfig(true,
 			solanaRemoteConfig.MinBridgingFee, solanaRemoteConfig.MinOperationFee, solanaRemoteConfig.TreasuryAddress),
-		APIKey: remoteConfig.BridgingAPIKey,
+		TempoConfig: NewTempoChainConfig(false),
+		APIKey:      remoteConfig.BridgingAPIKey,
 	}
 
 	for _, opt := range apexOpts {

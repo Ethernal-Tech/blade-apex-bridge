@@ -57,6 +57,8 @@ func Test_OnlyRunSkylineBridge(t *testing.T) {
 	solanaConfig := cardanofw.NewSolanaChainConfig(true)
 	solanaConfig.FundAmount = cardanofw.LamportToWei(cardanofw.SolanaToLamport(big.NewInt(10000)))
 
+	tempoConfig := cardanofw.NewTempoChainConfig(true)
+
 	apex := cardanofw.SetupAndRunSkylineBridge(
 		t, ctx,
 		cardanofw.WithAPIKey(apiKey),
@@ -65,6 +67,7 @@ func Test_OnlyRunSkylineBridge(t *testing.T) {
 		cardanofw.WithVectorConfig(vectorConfig),
 		cardanofw.WithNexusConfig(nexusConfig),
 		cardanofw.WithSolanaConfig(solanaConfig),
+		cardanofw.WithTempoConfig(tempoConfig),
 		cardanofw.WithUserCnt(1),
 		cardanofw.WithBridgingAddrCnt(cardanofw.ChainIDPrime, bridgeAddrCnt),
 	)
@@ -107,6 +110,16 @@ func Test_OnlyRunSkylineBridge(t *testing.T) {
 	fmt.Printf("nexus rpc address: %s\n", apex.NexusInfo.JSONRPCAddr)
 	fmt.Printf("nexus admin key: %s\n", hex.EncodeToString(nexusAdminPrivateKey))
 
+	tempoAdminPrivateKey, err := apex.TempoInfo.AdminKey.MarshallPrivateKey()
+	require.NoError(t, err)
+
+	fmt.Printf("tempo gateway address: %s\n", apex.TempoInfo.GatewayAddress)
+	fmt.Printf("tempo native token wallet address: %s\n", apex.TempoInfo.NativeTokenWalletAddress)
+	fmt.Printf("tempo currency token address: %s\n", apex.TempoInfo.CurrencyTokenAddress)
+	fmt.Printf("tempo relayer address: %s\n", apex.TempoInfo.RelayerAddress)
+	fmt.Printf("tempo rpc address: %s\n", apex.TempoInfo.JSONRPCAddr)
+	fmt.Printf("tempo admin key: %s\n", hex.EncodeToString(tempoAdminPrivateKey))
+
 	user := apex.Users[0]
 	userPrimeSK, err := user.GetPrivateKey(cardanofw.ChainIDPrime)
 	require.NoError(t, err)
@@ -115,6 +128,8 @@ func Test_OnlyRunSkylineBridge(t *testing.T) {
 	userNexusSK, err := user.GetPrivateKey(cardanofw.ChainIDNexus)
 	require.NoError(t, err)
 	userCardanoSK, err := user.GetPrivateKey(cardanofw.ChainIDCardano)
+	require.NoError(t, err)
+	userTempoSK, err := user.GetPrivateKey(cardanofw.ChainIDTempo)
 	require.NoError(t, err)
 
 	fmt.Printf("user prime addr: %s\n", user.GetAddress(cardanofw.ChainIDPrime))
@@ -125,6 +140,8 @@ func Test_OnlyRunSkylineBridge(t *testing.T) {
 	fmt.Printf("user vector signing key hex: %s\n", userVectorSK)
 	fmt.Printf("user nexus addr: %s\n", user.GetAddress(cardanofw.ChainIDNexus))
 	fmt.Printf("user nexus signing key hex: %s\n", userNexusSK)
+	fmt.Printf("user tempo addr: %s\n", user.GetAddress(cardanofw.ChainIDTempo))
+	fmt.Printf("user tempo signing key hex: %s\n", userTempoSK)
 	fmt.Printf("user solana addr: %s\n", user.SolanaAddress)
 	fmt.Printf("user solana signing key hex: %s\n", user.SolanaWallet.PrivateKey.String())
 

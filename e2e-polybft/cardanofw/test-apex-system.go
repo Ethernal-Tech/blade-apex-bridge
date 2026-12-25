@@ -103,6 +103,9 @@ type EVMChainInfo struct {
 	AdminKey                 *crypto.ECDSAKey
 	FundBlockNum             uint64
 
+	// CurrencyTokenAddress is the token the gateway uses as the currency on a chain without a native coin
+	CurrencyTokenAddress types.Address
+
 	// Bridging directions
 	DestChain map[ChainID][]Direction
 	// Tokens config
@@ -139,6 +142,7 @@ type ApexSystem struct {
 	ArbitrumInfo EVMChainInfo
 	ScrollInfo   EVMChainInfo
 	UnichainInfo EVMChainInfo
+	TempoInfo    EVMChainInfo
 	SolanaInfo   SolanaChainInfo
 
 	EcosystemTokens map[uint16]string
@@ -200,6 +204,7 @@ func NewApexSystem(
 				NexusConfig: config.NexusConfig, PolygonConfig: config.PolygonConfig, EthereumConfig: config.EthereumConfig,
 				KatanaConfig: config.KatanaConfig, SeiConfig: config.SeiConfig, ArbitrumConfig: config.ArbitrumConfig,
 				ScrollConfig: config.ScrollConfig, UnichainConfig: config.UnichainConfig,
+				TempoConfig: config.TempoConfig,
 			}),
 		)
 		if err != nil {
@@ -251,6 +256,7 @@ func NewSkylineSystem(
 				NexusConfig: config.NexusConfig, PolygonConfig: config.PolygonConfig, SolanaConfig: config.SolanaConfig,
 				EthereumConfig: config.EthereumConfig, KatanaConfig: config.KatanaConfig, SeiConfig: config.SeiConfig,
 				ArbitrumConfig: config.ArbitrumConfig, ScrollConfig: config.ScrollConfig, UnichainConfig: config.UnichainConfig,
+				TempoConfig: config.TempoConfig,
 			}),
 		)
 		if err != nil {
@@ -298,6 +304,11 @@ func NewSkylineSystem(
 		return nil, fmt.Errorf("failed to create unichain chain: %w", err)
 	}
 
+	tempo, err := NewTestTempoChain(config.TempoConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create tempo chain: %w", err)
+	}
+
 	solana, err := NewTestSolanaChain(config.SolanaConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create solana chain: %w", err)
@@ -312,7 +323,7 @@ func NewSkylineSystem(
 			NewTestCardanoChain(config.PrimeConfig),
 			NewTestCardanoChain(config.VectorConfig),
 			NewTestCardanoChain(config.CardanoConfig),
-			nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain, solana,
+			nexus, polygon, ethereum, katana, sei, arbitrum, scroll, unichain, tempo, solana,
 		},
 		IsSkyline: true,
 	}
@@ -606,6 +617,53 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 			XADATokenID:  XADATokenName,
 		}
 
+		addEvmChainCurrencyToCardano := func(
+			chain ChainID, chainInfo *EVMChainInfo,
+			currencyTokenID uint16, currencyTokenName string,
+			wrappedCurrencyTokenID uint16, wrappedCurrencyTokenName string,
+		) {
+			a.CardanoInfo.DestChain[chain] = []Direction{
+				{
+					SourceTokenID:      wrappedCurrencyTokenID,
+					DestinationTokenID: currencyTokenID,
+				},
+			}
+
+			a.CardanoInfo.Tokens[wrappedCurrencyTokenID] = Token{
+				ChainSpecific:     "",
+				LockUnlock:        false,
+				IsWrappedCurrency: false,
+			}
+
+			a.Config.CardanoConfig.FundRelayerAmount = WeiToDfm(defaultFundTokenAmount).Uint64()
+
+			if len(a.Config.CardanoConfig.MintableTokens) == 0 {
+				a.Config.CardanoConfig.MintableTokens = map[uint16]string{wrappedCurrencyTokenID: wrappedCurrencyTokenName}
+			} else {
+				a.Config.CardanoConfig.MintableTokens[wrappedCurrencyTokenID] = wrappedCurrencyTokenName
+			}
+
+			chainInfo.DestChain = map[ChainID][]Direction{
+				ChainIDCardano: {
+					{
+						SourceTokenID:      currencyTokenID,
+						DestinationTokenID: wrappedCurrencyTokenID,
+					},
+				},
+			}
+
+			chainInfo.Tokens = map[uint16]Token{
+				currencyTokenID: {
+					ChainSpecific:     cardanowallet.AdaTokenName,
+					LockUnlock:        true,
+					IsWrappedCurrency: false,
+				},
+			}
+
+			a.EcosystemTokens[currencyTokenID] = currencyTokenName
+			a.EcosystemTokens[wrappedCurrencyTokenID] = wrappedCurrencyTokenName
+		}
+
 		if a.Config.NexusConfig != nil && a.Config.NexusConfig.IsEnabled {
 			// In case Nexus is enabled, we need to add:
 			// - Nexus <-> Vector = USDT/xADA <-> wUSDT/xADA
@@ -793,53 +851,6 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 				a.EcosystemTokens[CPOLTokenID] = CPOLTokenName
 			}
 
-			addEvmChainCurrencyToCardano := func(
-				chain ChainID, chainInfo *EVMChainInfo,
-				currencyTokenID uint16, currencyTokenName string,
-				wrappedCurrencyTokenID uint16, wrappedCurrencyTokenName string,
-			) {
-				a.CardanoInfo.DestChain[chain] = []Direction{
-					{
-						SourceTokenID:      wrappedCurrencyTokenID,
-						DestinationTokenID: currencyTokenID,
-					},
-				}
-
-				a.CardanoInfo.Tokens[wrappedCurrencyTokenID] = Token{
-					ChainSpecific:     "",
-					LockUnlock:        false,
-					IsWrappedCurrency: false,
-				}
-
-				a.Config.CardanoConfig.FundRelayerAmount = WeiToDfm(defaultFundTokenAmount).Uint64()
-
-				if len(a.Config.CardanoConfig.MintableTokens) == 0 {
-					a.Config.CardanoConfig.MintableTokens = map[uint16]string{wrappedCurrencyTokenID: wrappedCurrencyTokenName}
-				} else {
-					a.Config.CardanoConfig.MintableTokens[wrappedCurrencyTokenID] = wrappedCurrencyTokenName
-				}
-
-				chainInfo.DestChain = map[ChainID][]Direction{
-					ChainIDCardano: {
-						{
-							SourceTokenID:      currencyTokenID,
-							DestinationTokenID: wrappedCurrencyTokenID,
-						},
-					},
-				}
-
-				chainInfo.Tokens = map[uint16]Token{
-					currencyTokenID: {
-						ChainSpecific:     cardanowallet.AdaTokenName,
-						LockUnlock:        true,
-						IsWrappedCurrency: false,
-					},
-				}
-
-				a.EcosystemTokens[currencyTokenID] = currencyTokenName
-				a.EcosystemTokens[wrappedCurrencyTokenID] = wrappedCurrencyTokenName
-			}
-
 			if a.Config.EthereumConfig != nil && a.Config.EthereumConfig.IsEnabled {
 				// In case Ethereum is enabled, we need to add:
 				// - Ethereum <-> Cardano = ETH <-> cETH
@@ -887,6 +898,17 @@ func (a *ApexSystem) FinishConfiguring(t *testing.T) error {
 					ChainIDUnichain, &a.UnichainInfo,
 					UnichainETHTokenID, UnichainETHTokenName, CUnichainETHTokenID, CUnichainETHTokenName)
 			}
+		}
+
+		if a.Config.TempoConfig.IsEnabled {
+			if a.Config.TempoConfig.BridgeCurrency {
+				// Tempo <-> Cardano = pathUSD <-> cPathUSD
+				addEvmChainCurrencyToCardano(
+					ChainIDTempo, &a.TempoInfo,
+					PathUSDTokenID, PathUSDTokenName, CPathUSDTokenID, CPathUSDTokenName)
+			}
+
+			a.addTempoDirections()
 		}
 
 		if a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled {
@@ -1277,6 +1299,13 @@ func (a *ApexSystem) InitTxSendChainConfiguration() {
 	setEVM(ChainIDScroll, a.Config.ScrollConfig)
 	setEVM(ChainIDUnichain, a.Config.UnichainConfig)
 
+	if a.Config.TempoConfig.IsEnabled {
+		// Tempo amounts are already in 6 decimals, the same as dfm
+		txSenderChainConfigs[ChainIDTempo] = sendtx.ChainConfig{
+			DefaultMinFeeForBridging: a.Config.TempoConfig.MinBridgingFee.Uint64(),
+		}
+	}
+
 	if a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled {
 		txSenderChainConfigs[ChainIDSolana] = sendtx.ChainConfig{
 			DefaultMinFeeForBridging: WeiToDfm(a.Config.SolanaConfig.MinBridgingFee).Uint64(),
@@ -1459,6 +1488,7 @@ func (a *ApexSystem) loadChainIDsConfigFile() (*ChainIDsConfigFile, error) {
 			(isEvmEnabled(a.Config.ArbitrumConfig) && chainIDConfig.ChainID == ChainIDArbitrum) ||
 			(isEvmEnabled(a.Config.ScrollConfig) && chainIDConfig.ChainID == ChainIDScroll) ||
 			(isEvmEnabled(a.Config.UnichainConfig) && chainIDConfig.ChainID == ChainIDUnichain) ||
+			(isEvmEnabled(a.Config.TempoConfig) && chainIDConfig.ChainID == ChainIDTempo) ||
 			((a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled) && chainIDConfig.ChainID == ChainIDSolana) ||
 			(chainIDConfig.ChainID == ChainIDPrime) || (chainIDConfig.ChainID == ChainIDVector) {
 			chainConfigs = append(chainConfigs, chainIDConfig)
@@ -1518,6 +1548,7 @@ func (a *ApexSystem) generateDirectionsConfigFile() *DirectionConfigFile {
 	setEVM(ChainIDArbitrum, a.Config.ArbitrumConfig, a.ArbitrumInfo)
 	setEVM(ChainIDScroll, a.Config.ScrollConfig, a.ScrollInfo)
 	setEVM(ChainIDUnichain, a.Config.UnichainConfig, a.UnichainInfo)
+	setEVM(ChainIDTempo, a.Config.TempoConfig, a.TempoInfo)
 
 	if a.Config.SolanaConfig != nil && a.Config.SolanaConfig.IsEnabled {
 		directionConfigFile.Directions[ChainIDSolana] = DirectionConfig{
@@ -1794,6 +1825,8 @@ func (a *ApexSystem) ValidateTreasuryAddressBalance(
 	opFee := a.GetMinOperationFee(chainID)
 	if chainID == ChainIDSolana {
 		opFee = LamportToWei(opFee)
+	} else if chainID == ChainIDTempo {
+		opFee = DfmToWei(opFee)
 	}
 
 	expectedBalance := new(big.Int).Add(previousBalance,
@@ -2431,6 +2464,10 @@ func (a *ApexSystem) SubmitBridgingRequest(
 		return "", fmt.Errorf("unichain is not configured or enabled, but it is specified as source or destination")
 	}
 
+	if isEvmChainInvalid(ChainIDTempo, a.Config.TempoConfig) {
+		return "", fmt.Errorf("tempo is not configured or enabled, but it is specified as source or destination")
+	}
+
 	// check if bridging direction is supported
 	isSourceChainSolanaType := data.SourceChain == ChainIDSolana
 
@@ -2571,6 +2608,10 @@ func (a *ApexSystem) destinationSendtxWaitParams(
 
 		if strings.HasPrefix(dstTokenName, "0x") {
 			tokenContractAddr = dstTokenName
+			dstTokenName = ""
+		} else if dstChain == ChainIDTempo && dstTokenName == cardanowallet.AdaTokenName {
+			// Tempo has no native coin: the currency is a token
+			tokenContractAddr = a.TempoInfo.CurrencyTokenAddress.String()
 			dstTokenName = ""
 		}
 	}
@@ -2806,6 +2847,8 @@ func (a *ApexSystem) GetEvmInfo(chainID string) EVMChainInfo {
 		return a.ScrollInfo
 	case ChainIDUnichain:
 		return a.UnichainInfo
+	case ChainIDTempo:
+		return a.TempoInfo
 	default:
 		return EVMChainInfo{}
 	}
@@ -2966,6 +3009,8 @@ func (a *ApexSystem) getEvmConfig(chainID ChainID) *TestEVMChainConfig {
 		return a.Config.ScrollConfig
 	case ChainIDUnichain:
 		return a.Config.UnichainConfig
+	case ChainIDTempo:
+		return a.Config.TempoConfig
 	default:
 		return &TestEVMChainConfig{}
 	}
@@ -2981,4 +3026,81 @@ func (a *ApexSystem) GetChainIDsConfig() string {
 
 func (a *ApexSystem) GetChainIDsDefaultConfigPath() string {
 	return filepath.Join(a.chainIDConfigPath, ChainIDsConfigFileName)
+}
+
+// addTempoDirections adds the AP3X directions of Tempo: AP3X on Prime, Vector and Nexus <-> tAP3X
+// minted on Tempo. The Tempo currency (a USD stablecoin) pays the fees; it has a direction only when
+// TempoConfig.BridgeCurrency added pathUSD <-> cPathUSD before, which this keeps.
+func (a *ApexSystem) addTempoDirections() {
+	if a.TempoInfo.DestChain == nil {
+		a.TempoInfo.DestChain = map[ChainID][]Direction{}
+	}
+
+	if a.TempoInfo.Tokens == nil {
+		a.TempoInfo.Tokens = map[uint16]Token{}
+	}
+
+	// currency token on Tempo - required by validatorcomponents
+	a.TempoInfo.Tokens[PathUSDTokenID] = Token{
+		ChainSpecific:     cardanowallet.AdaTokenName,
+		LockUnlock:        true,
+		IsWrappedCurrency: false,
+	}
+	a.TempoInfo.Tokens[TAP3XTokenID] = Token{
+		ChainSpecific:     "",
+		LockUnlock:        false,
+		IsWrappedCurrency: true,
+	}
+
+	// the AP3X held by the Prime and Vector bridging addresses is tracked, as for sAP3X on Solana
+	cardanoChains := []struct {
+		chainID ChainID
+		info    *CardanoChainInfo
+		enabled bool
+	}{
+		{ChainIDPrime, &a.PrimeInfo, true},
+		{ChainIDVector, &a.VectorInfo, a.Config.VectorConfig != nil && a.Config.VectorConfig.IsEnabled},
+	}
+
+	for _, chain := range cardanoChains {
+		if !chain.enabled {
+			continue
+		}
+
+		chain.info.DestChain[ChainIDTempo] = []Direction{
+			{
+				SourceTokenID:      AP3XTokenID,
+				DestinationTokenID: TAP3XTokenID,
+				TrackSource:        true,
+			},
+		}
+
+		a.TempoInfo.DestChain[chain.chainID] = []Direction{
+			{
+				SourceTokenID:      TAP3XTokenID,
+				DestinationTokenID: AP3XTokenID,
+				TrackDestination:   true,
+			},
+		}
+	}
+
+	// Nexus <-> Tempo like Nexus <-> Polygon (AP3X <-> pAP3X)
+	if a.Config.NexusConfig != nil && a.Config.NexusConfig.IsEnabled {
+		a.NexusInfo.DestChain[ChainIDTempo] = []Direction{
+			{
+				SourceTokenID:      AP3XTokenID,
+				DestinationTokenID: TAP3XTokenID,
+			},
+		}
+
+		a.TempoInfo.DestChain[ChainIDNexus] = []Direction{
+			{
+				SourceTokenID:      TAP3XTokenID,
+				DestinationTokenID: AP3XTokenID,
+			},
+		}
+	}
+
+	a.EcosystemTokens[PathUSDTokenID] = PathUSDTokenName
+	a.EcosystemTokens[TAP3XTokenID] = TAP3XTokenName
 }

@@ -23,6 +23,7 @@ const (
 	ChainIDScroll   ChainID = "scroll"
 	ChainIDUnichain ChainID = "unichain"
 	ChainIDSolana   ChainID = "solana"
+	ChainIDTempo    ChainID = "tempo"
 
 	ChainIDCardano ChainID = "cardano"
 
@@ -72,6 +73,10 @@ const (
 	VSTokenID    uint16 = 34
 	NSTokenID    uint16 = 35
 	VS1TokenID   uint16 = 36
+
+	PathUSDTokenID  uint16 = 37
+	TAP3XTokenID    uint16 = 38
+	CPathUSDTokenID uint16 = 39
 )
 
 // Human readable token names
@@ -98,16 +103,19 @@ const (
 	UnichainETHTokenName  = "UnichainETH"
 	CUnichainETHTokenName = "cUnichainETH" //nolint:gosec
 
-	USDCTokenName    = "USDC"
-	USDCxTokenName   = "USDCx"
-	SOLANATokenName  = "SOL"
-	WSOLANATokenName = "wSOL"
-	ASOLTokenName    = "xwSOL"
-	SAP3XTokenName   = "sAP3X"
-	VSTokenName      = "VS"
-	NSTokenName      = "NS"
-	VS1TokenName     = "VS1"
-	WSOLMintAddress  = "So11111111111111111111111111111111111111112"
+	USDCTokenName     = "USDC"
+	USDCxTokenName    = "USDCx"
+	SOLANATokenName   = "SOL"
+	WSOLANATokenName  = "wSOL"
+	ASOLTokenName     = "xwSOL"
+	SAP3XTokenName    = "sAP3X"
+	VSTokenName       = "VS"
+	NSTokenName       = "NS"
+	VS1TokenName      = "VS1"
+	PathUSDTokenName  = "pathUSD"
+	TAP3XTokenName    = "tAP3X"
+	CPathUSDTokenName = "cPathUSD"
+	WSOLMintAddress   = "So11111111111111111111111111111111111111112"
 )
 
 type ApexSystemConfig struct {
@@ -132,6 +140,7 @@ type ApexSystemConfig struct {
 	ArbitrumConfig *TestEVMChainConfig
 	ScrollConfig   *TestEVMChainConfig
 	UnichainConfig *TestEVMChainConfig
+	TempoConfig    *TestEVMChainConfig
 
 	SolanaConfig *TestSolanaChainConfig
 
@@ -296,6 +305,12 @@ func WithUnichainConfig(config *TestEVMChainConfig) ApexSystemOptions {
 	}
 }
 
+func WithTempoConfig(config *TestEVMChainConfig) ApexSystemOptions {
+	return func(h *ApexSystemConfig) {
+		h.TempoConfig = config
+	}
+}
+
 func WithSolanaConfig(config *TestSolanaChainConfig) ApexSystemOptions {
 	return func(h *ApexSystemConfig) {
 		h.SolanaConfig = config
@@ -353,6 +368,7 @@ func getDefaultApexSystemConfig() *ApexSystemConfig {
 		ArbitrumConfig: NewArbitrumChainConfig(false),
 		ScrollConfig:   NewScrollChainConfig(false),
 		UnichainConfig: NewUnichainChainConfig(false),
+		TempoConfig:    NewTempoChainConfig(false),
 		SolanaConfig:   NewSolanaChainConfig(false),
 
 		UserCnt: 10,
@@ -378,6 +394,7 @@ func getDefaultSkylineSystemConfig() *ApexSystemConfig {
 		ArbitrumConfig: NewArbitrumChainConfig(false),
 		ScrollConfig:   NewScrollChainConfig(false),
 		UnichainConfig: NewUnichainChainConfig(false),
+		TempoConfig:    NewTempoChainConfig(false),
 		SolanaConfig:   NewSolanaChainConfig(false),
 
 		UserCnt: 10,
@@ -432,6 +449,10 @@ func (asc *ApexSystemConfig) ServiceCount() int {
 		count++
 	}
 
+	if asc.TempoConfig.IsEnabled {
+		count++
+	}
+
 	return count
 }
 
@@ -478,6 +499,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 
 	if len(asc.UnichainConfig.PreminesAddresses) == 0 {
 		asc.UnichainConfig.PreminesAddresses = make([]types.Address, 0, len(users))
+	}
+
+	if len(asc.TempoConfig.PreminesAddresses) == 0 {
+		asc.TempoConfig.PreminesAddresses = make([]types.Address, 0, len(users))
 	}
 
 	if len(asc.SolanaConfig.PreminesAddresses) == 0 {
@@ -528,6 +553,10 @@ func (asc *ApexSystemConfig) applyPremineFundingOptions(users []*TestApexUser) {
 
 		if user.HasUnichainWallet {
 			asc.UnichainConfig.PreminesAddresses = append(asc.UnichainConfig.PreminesAddresses, user.UnichainAddress)
+		}
+
+		if user.HasTempoWallet {
+			asc.TempoConfig.PreminesAddresses = append(asc.TempoConfig.PreminesAddresses, user.TempoAddress)
 		}
 
 		if user.HasSolanaWallet {

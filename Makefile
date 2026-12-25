@@ -133,6 +133,13 @@ test-e2e-refund-skyline-bridge: check-go
 	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
 	go test -v -timeout=7h ./e2e-polybft/e2e/... -run "SkylineRefund"
 
+.PHONY: test-e2e-skyline-tempo
+test-e2e-skyline-tempo: check-go
+	go build -o artifacts/blade .
+	cd cardano-smart-contracts/ && npm i && cd ..
+	env EDGE_BINARY=${PWD}/artifacts/blade E2E_TESTS=true E2E_LOGS=true \
+	go test -v -timeout=7h ./e2e-polybft/e2e/... -run 'SkylineTempo_'
+
 .PHONY: fund-testnet-e2e-apex-bridge
 fund-testnet-e2e-apex-bridge: check-go
 	go build -o artifacts/blade .

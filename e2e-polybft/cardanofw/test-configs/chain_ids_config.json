@@ -59,6 +59,11 @@
             "chainID": "solana",
             "chainIDNum": 12,
             "chainType": "solana"
+        },
+        {
+            "chainID": "tempo",
+            "chainIDNum": 13,
+            "chainType": "evm"
         }
     ]
 }
