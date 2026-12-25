@@ -97,6 +97,9 @@ type TestEVMChainConfig struct {
 	// pathUSD, so that it controls the currency's transfer policy
 	CreateCurrencyToken bool
 
+	// OUSDCurrency makes OUSD, the production currency, the Tempo gateway currency instead of pathUSD
+	OUSDCurrency bool
+
 	// BridgeCurrency also bridges the Tempo currency to Cardano (pathUSD <-> cPathUSD). Production bridges
 	// only AP3X to Tempo for now; bridging the currency stays supported and is enabled by configuration.
 	BridgeCurrency bool

@@ -49,6 +49,10 @@ var (
 	mintMethod                   = abi.MustNewMethod("function mint(address to, uint256 amount)")
 	changeTransferPolicyIDMethod = abi.MustNewMethod("function changeTransferPolicyId(uint64 newPolicyId)")
 	approveMethod                = abi.MustNewMethod("function approve(address spender, uint256 amount)")
+	transferMethod               = abi.MustNewMethod("function transfer(address to, uint256 amount) returns (bool)")
+	transferFromMethod           = abi.MustNewMethod(
+		"function transferFrom(address from, address to, uint256 amount) returns (bool)")
+	balanceOfMethod = abi.MustNewMethod("function balanceOf(address account) view returns (uint256)")
 
 	issuerRole = [32]byte(crypto.Keccak256([]byte("ISSUER_ROLE")))
 )
@@ -154,6 +158,33 @@ func (p *Policies) SetTransferPolicy(admin *crypto.ECDSAKey, token types.Address
 // Approve lets the spender transfer amount of the token from the owner
 func (p *Policies) Approve(owner *crypto.ECDSAKey, token, spender types.Address, amount *big.Int) error {
 	return p.send(owner, token, approveMethod, []interface{}{spender, amount})
+}
+
+// Transfer sends amount of the token from the owner to the receiver
+func (p *Policies) Transfer(owner *crypto.ECDSAKey, token, to types.Address, amount *big.Int) error {
+	return p.send(owner, token, transferMethod, []interface{}{to, amount})
+}
+
+// Drain moves the owner's whole balance of the token to the collector. The owner pays only for the
+// approval; the collector pays the transfer, so the owner is left with none of the token.
+func (p *Policies) Drain(owner, collector *crypto.ECDSAKey, token types.Address) error {
+	maxAmount := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+
+	if err := p.Approve(owner, token, collector.Address(), maxAmount); err != nil {
+		return err
+	}
+
+	out, err := p.call(owner.Address(), token, balanceOfMethod, []interface{}{owner.Address()})
+	if err != nil {
+		return err
+	}
+
+	balance, ok := out["0"].(*big.Int)
+	if !ok {
+		return fmt.Errorf("unexpected balanceOf output: %v", out)
+	}
+
+	return p.send(collector, token, transferFromMethod, []interface{}{owner.Address(), collector.Address(), balance})
 }
 
 // Send sends a call of method to the contract and returns the hash of the mined transaction.

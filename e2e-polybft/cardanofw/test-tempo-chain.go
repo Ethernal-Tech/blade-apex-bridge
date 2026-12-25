@@ -142,6 +142,10 @@ func (tc *TestTempoChain) RunChain(t *testing.T) error {
 
 	tc.currencyToken = tempofw.PathUSDAddress
 
+	if tc.config.OUSDCurrency {
+		tc.currencyToken = tempofw.OUSDAddress
+	}
+
 	if tc.config.CreateCurrencyToken {
 		tc.currencyToken, err = tc.policies.CreateToken(tc.admin, "Bridge Currency USD", "BCUSD")
 		if err != nil {
@@ -224,6 +228,22 @@ func (tc *TestTempoChain) FundWallets(ctx context.Context) error {
 	}
 
 	return tc.FundGateway(tc.config.FundAmount)
+}
+
+// DrainRelayerFeeToken takes all of the relayer's fee token (pathUSD), so it cannot pay for transactions
+// until FundRelayer. The relayer's fee token preference keeps it from paying with another token.
+func (tc *TestTempoChain) DrainRelayerFeeToken() error {
+	return tc.policies.Drain(tc.relayerWallet, tc.admin, tempofw.PathUSDAddress)
+}
+
+// FundRelayer funds the relayer from the faucet
+func (tc *TestTempoChain) FundRelayer(ctx context.Context) error {
+	return tempofw.FundAddress(ctx, tc.jsonRPCAddr, tc.relayerWallet.Address())
+}
+
+// TransferCurrency sends amount of the currency, in currency units, from the sender to the receiver
+func (tc *TestTempoChain) TransferCurrency(sender *crypto.ECDSAKey, to types.Address, amount *big.Int) error {
+	return tc.policies.Transfer(sender, tc.currencyToken, to, amount)
 }
 
 // FundGateway moves amount of the admin's currency into the gateway hot wallet
