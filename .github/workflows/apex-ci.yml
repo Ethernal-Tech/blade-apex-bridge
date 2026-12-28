@@ -169,7 +169,8 @@ jobs:
           if [[ "${{ inputs.apex_bridge_ref }}" == "" ]]; then
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               if [[ "${{ github.base_ref }}" == "feat/skyline" ]]; then
-                echo "apex_bridge_ref=feat/skyline" >> $GITHUB_OUTPUT
+                # TODO: back to feat/skyline once apex-bridge PR 487 is merged
+                echo "apex_bridge_ref=fix/update-gouroboros-version" >> $GITHUB_OUTPUT
               else
                 echo "apex_bridge_ref=main" >> $GITHUB_OUTPUT
               fi
