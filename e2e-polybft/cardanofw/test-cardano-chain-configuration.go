@@ -170,6 +170,18 @@ func getMapFromInterfaceKey(mp map[string]interface{}, key string) map[string]in
 	return prParams
 }
 
+// getInitialFunds returns the shelley genesis funds map. cardano-cli 12 writes the funds to
+// extraConfig.initialFunds.data, and cardano-node 12 rejects a genesis that also has the legacy initialFunds.
+func getInitialFunds(mp map[string]interface{}) map[string]interface{} {
+	if extraConfig, ok := mp["extraConfig"].(map[string]interface{}); ok {
+		if _, exists := extraConfig["initialFunds"]; exists {
+			return GetMapFromInterfaceKey(extraConfig, "initialFunds", "data")
+		}
+	}
+
+	return getMapFromInterfaceKey(mp, "initialFunds")
+}
+
 func GetMapFromInterfaceKey(mp map[string]interface{}, keys ...string) map[string]interface{} {
 	for _, k := range keys {
 		mp = getMapFromInterfaceKey(mp, k)

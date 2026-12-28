@@ -487,6 +487,12 @@ func (c *TestCardanoCluster) CopyConfigFilesStep1(genesisDir string) error {
 		{"conway-babbage-test-genesis.json", "genesis.conway.spec.json"},
 		{"configuration.yaml", "configuration.yaml"},
 	}
+
+	// cardano-node 12 refuses to start without a Dijkstra genesis
+	if c.Config.ChainType == ChainIDCardano {
+		items = append(items, [2]string{"dijkstra-test-genesis.json", "genesis.dijkstra.json"})
+	}
+
 	for _, it := range items {
 		fnContent, err := cardanoFiles.ReadFile(path.Join("genesis-configuration", genesisDir, it[0]))
 		if err != nil {
@@ -526,7 +532,7 @@ func (c *TestCardanoCluster) CopyConfigFilesAndInitDirectoriesStep2(networkType 
 		func(mp map[string]interface{}) {
 			getShelleyGenesis(c.Config.NetworkMagic)(mp)
 
-			funds := getMapFromInterfaceKey(mp, "initialFunds")
+			funds := getInitialFunds(mp)
 
 			for _, addr := range c.Config.InitialFundsKeys {
 				funds[addr] = c.Config.InitialFundsAmount
