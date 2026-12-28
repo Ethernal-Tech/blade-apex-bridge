@@ -10,6 +10,7 @@ ByronGenesisFile: genesis/byron/genesis.json
 ShelleyGenesisFile: genesis/shelley/genesis.json
 AlonzoGenesisFile: genesis/shelley/genesis.alonzo.json
 ConwayGenesisFile: genesis/shelley/genesis.conway.json
+DijkstraGenesisFile: genesis.dijkstra.json
 # SocketPath: db/node.socket
 
 ##### Blockfetch Protocol
@@ -302,4 +303,6 @@ TestMaryHardForkAtEpoch: 0
 TestAlonzoHardForkAtEpoch: 0
 TestBabbageHardForkAtEpoch: 0
 TestConwayHardForkAtEpoch: 0
+TestDijkstraHardForkAtEpoch: 0
+ExperimentalHardForksEnabled: True
 ExperimentalProtocolsEnabled: True
